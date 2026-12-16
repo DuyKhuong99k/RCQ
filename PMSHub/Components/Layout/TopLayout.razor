@@ -6,47 +6,32 @@
 @inject IHttpContextAccessor HttpContextAccessor
 @inject IJSRuntime JsRuntime
 <style>
-    .layout-menu-toggle {
-        left: 10px; /* Đặt vị trí x cố định */
-        position: absolute; /* Đảm bảo nút nằm ở vị trí tuyệt đối */
-        top: 10px; /* Đặt vị trí y cố định */
-        z-index: 1050; /* Nút nằm trên các thành phần khác */
-    }
 
     .layout-navbar {
         position: relative; /* Làm gốc cho các phần tử con */
         z-index: 1; /* Navbar nằm dưới nút toggle */
     }
 
-    /* Đảm bảo vị trí không thay đổi trên mọi kích thước màn hình */
+    #layout-navbar .layout-menu-toggle {
+        color: #697a8d;
+    }
 
-    @@media (min-width: 769px) {
-        .layout-menu-toggle {
-            left: 10px;
-            top: 10px;
+    @@media (max-width: 1199.98px) {
+        #layout-navbar {
+            position: sticky;
+            top: 0;
+            z-index: 1020;
         }
     }
 
-    @@media (min-width: 1000px) {
-        .layout-menu-toggle {
-            left: 20px;
-            top: 10px;
-        }
-    }
 </style>
 <nav class="layout-navbar container-xxl navbar navbar-expand-xl navbar-detached align-items-center bg-navbar-theme" id="layout-navbar" style="margin-bottom: 25px">
-    <div class="layout-menu-toggle navbar-nav align-items-xl-center me-3 me-xl-0 d-xl-none" hidden>
-        <a class="nav-item nav-link px-0 me-xl-4" href="javascript:void(0);">
-            <i class="top-layout bx bx-menu bx-sm"></i>
-        </a>
-    </div>
-    @* <div class="layout-menu-toggle toplayout-menu navbar-nav align-items-xl-center me-3 me-xl-0 d-xl-none">
-        <a class="nav-item nav-link px-0 me-xl-4" href="javascript:void(0);">
-            <i class="top-layout bx bx-menu bx-sm"></i>
-        </a>
-    </div> *@
 
     <div class="navbar-nav-right d-flex align-items-center" id="navbar-collapse">
+        <button type="button" class="layout-menu-toggle btn p-2 d-xl-none flex-shrink-0"
+                aria-label="Mở hoặc đóng menu" aria-controls="layout-menu" aria-expanded="false">
+            <i class="bx bx-menu bx-sm" aria-hidden="true"></i>
+        </button>
         <!-- Search -->
         <div class="navbar-nav align-items-center">
             <div class="nav-item d-flex align-items-center">

@@ -4,12 +4,22 @@ using Microsoft.Extensions.Options;
 using MvvmHelpers;
 using Newtonsoft.Json;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Models.Repos;
 using Models.Repos.Models;
 using Newtonsoft.Json.Linq;
 using PMSHub.Controllers;
+using PMSHub.Components.Pages;
+using PMSHub.ReportImport;
 using Services;
 using Vars;
 using Vars.Hubs;
@@ -22,6 +32,16 @@ void Check(bool ok, string name)
     checks++;
     Console.WriteLine("PASS: " + name);
 }
+async Task CheckSyncNotice(ScaleReportSync.Report report, ScaleReportCsvMerge.Result result, string expected)
+{
+    string? published = null;
+    var page = new ScaleReportImport();
+    var callback = EventCallback.Factory.Create<string>(new object(), message => { published = message; });
+    typeof(ScaleReportImport).GetProperty(nameof(ScaleReportImport.OnEmbeddedSyncCompleted))!.SetValue(page, callback);
+    var notify = typeof(ScaleReportImport).GetMethod("NotifyEmbeddedCompletedAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+    await (Task)notify.Invoke(page, new object[] { report, result })!;
+    Check(published == expected, "Thông báo gửi sang ô máy cân: " + (published ?? "<không có>"));
+}
 JObject Payload(string time = "20261022154059") => JObject.Parse($$"""
     {"Id":"7779520.{{time}}","STT":0,"NgayGio":"{{time}}","MayCan":"7779520","MaLo":"L01",
      "MaSize":"20X20","MaThanhPham":"LVT2","MaNhanVien":"0030","TrongLuongNhan":"1.400",
@@ -31,6 +51,48 @@ JObject Payload(string time = "20261022154059") => JObject.Parse($$"""
     """);
 HQ_PhieuCan Parse(JObject p) => HqHttpBackupWriter.Parse(p, "7779520");
 var sample = Parse(Payload());
+var ipScale = new MayCan { Id = "7779520", IPAddr = "10.154.59.92" };
+var infoRequests = 0;
+var canRespond = true;
+var ipMachines = Proxy<IMayCansService>((method, _) =>
+{
+    if (method.Name == "Find") return ipScale;
+    if (method.Name != "CommandGetDeviceInfos") throw new InvalidOperationException(method.Name);
+    infoRequests++;
+    if (canRespond) ipScale.IPAddr = "10.154.59.93";
+    return Task.FromResult(canRespond);
+});
+static bool CanDownload(string? address) => ScaleReportSync.TryGetReportAddress(address, out _);
+Check(await DeviceSettingsAddress.GetOrRequestAsync(ipMachines, ipScale.Id, CanDownload) == "10.154.59.92" && infoRequests == 0,
+    "IP hợp lệ dùng ngay, không gửi GETINFOS");
+ipScale.IPAddr = null;
+Check(await DeviceSettingsAddress.GetOrRequestAsync(ipMachines, ipScale.Id, CanDownload) == "10.154.59.93" && infoRequests == 1,
+    "Thiếu IP thì gửi GETINFOS và dùng IP cân trả về");
+ipScale.IPAddr = null; canRespond = false;
+Check(await DeviceSettingsAddress.GetOrRequestAsync(ipMachines, ipScale.Id, CanDownload) == null && infoRequests == 2,
+    "Cân không kết nối thì không dùng IP giả và không bắt đầu tải");
+var legacyHttp=Payload();legacyHttp.Remove("MaLoaiNguyenLieu");
+Check(Parse(legacyHttp).MaLoaiNguyenLieu=="","HTTP firmware cũ chuyển mã nguyên liệu thiếu sang bước đối chiếu SQL");
+var oldCsv = ScaleReportCsv.Read("Id,Ngày Giờ,Lô,Mã Nhân Viên,Thành Phẩm,Size,Trọng Lượng,Trọng Lượng Tare,Mã Thẻ\n" +
+    "7779520.20261022154059,2026-10-22 15:40:59,L01,0030,LVT2,20X20,1.4,0,0003162457");
+var legacyReport = ScaleReportCsv.Build(oldCsv, new Dictionary<string,string>{{"LVT2","LVT2"}},
+    new Dictionary<string,string>{{"20X20","20X20"}}, new Dictionary<string,string>());
+Check(ScaleReportSync.Validate(legacyReport).Single().MaLoaiNguyenLieu=="","CSV cũ thiếu cột nguyên liệu vẫn đọc được");
+((JObject)legacyReport.Rows[0]).Remove("MaLoaiNguyenLieu");
+Check(ScaleReportSync.Validate(legacyReport).Single().MaLoaiNguyenLieu=="","API báo cáo cũ không có trường nguyên liệu vẫn đọc được");
+var snapshot = ScaleReportSync.ReadSnapshotCsv(legacyReport, ScaleReportSync.CreateSnapshotCsv(legacyReport));
+var stagedTicket = ScaleReportSync.Validate(snapshot).Single();
+Check(stagedTicket.Id == sample.Id && stagedTicket.TheId == sample.TheId && stagedTicket.TrongLuong == sample.TrongLuong &&
+    stagedTicket.MaLoaiNguyenLieu == "", "CSV nguồn giữ Id, số 0 đầu mã thẻ, kg và trường nguyên liệu thiếu");
+var morning = Parse(Payload("20261022102001")); morning.MaLoaiNguyenLieu = "XOAI";
+var afternoon = Parse(Payload("20261022130000")); afternoon.MaLoaiNguyenLieu = "THANHLONG";
+HQ_PhieuCan[] references = [morning, afternoon];
+Check(ScaleReportCsvMerge.FindNearest(references, morning.NgayGio.AddSeconds(332)) == morning,
+    "CSV cũ lấy mã của phiếu SQL gần giờ cân nhất");
+Check(ScaleReportCsvMerge.FindNearest(references, afternoon.NgayGio.AddSeconds(-1)) == afternoon,
+    "Tìm tham chiếu cả hai phía thời điểm cân");
+Check(ScaleReportCsvMerge.FindNearest([], morning.NgayGio) == null,
+    "Không có tham chiếu thì không tự gán nguyên liệu");
 Check(sample.Id == "7779520.20261022154059" && sample.MaNhanVien == "0030" && sample.TheId == "0003162457" &&
     sample.NgayGio == new DateTime(2026,10,22,15,40,59) && sample.TrongLuong == 1.4m && sample.MaThanhPham == "LVT2",
     "Đúng payload firmware thiếu Stated: giữ nguyên Id/giờ/thẻ/mã/ký");
@@ -68,7 +130,7 @@ foreach (var (field, value) in new (string,JToken)[]
     ("Id","7779460.20261022154059"),
     ("STT","0.1"),("MaNhanVien",""),("MaThanhPham",new JObject()),("MaLo",new string('L',51))
 }) { var p=Payload(); p[field]=value; invalid.Add(p); }
-foreach (var field in new[] { "Id","NgayGio","TheId","MaLo","MaSize","MaThanhPham","MaLoaiNguyenLieu","MaNhanVien","TrongLuongNhan" })
+foreach (var field in new[] { "Id","NgayGio","TheId","MaLo","MaSize","MaThanhPham","MaNhanVien","TrongLuongNhan" })
 { var p=Payload(); p.Remove(field); invalid.Add(p); }
 foreach (var p in invalid)
 {
@@ -115,23 +177,51 @@ if (args.Contains("--sql-localdb"))
         Check(Status(Controller().Post("{"))==400 && Status(Controller().PostSilent("{"))==400,
             "JSON hỏng không được HTTP 200");
 
-        var first=Send(Payload());
+        var oldWorkshopPayload=Payload();
+        oldWorkshopPayload["MaXuong"]=machine.MaXuong;
+        var first=Send(oldWorkshopPayload);
         Check(Status(first)==200 && (bool?)Body(first)["duplicated"]==false,"POST HTTP 200 sau COMMIT phiếu thiếu ST");
         var saved=schema.Set<HQ_PhieuCan>().AsNoTracking().Single();
         Check(saved.Id==sample.Id && saved.MaXuong=="1" && saved.MaNhanVien=="0030" && saved.TrongLuong==1.4m,
             "Kết nối khác thấy phiếu đúng sau HTTP 200; xưởng lịch sử 1, không lấy hiện tại 99");
-        Check(uiAdds==1,"UI chỉ thêm một lần cho phiếu mới");
+        Check(uiAdds==0,"Phiếu của xưởng cũ không xuất hiện trong danh sách cân tại xưởng mới");
+        Check(!machine.IsStated,"Phiếu xưởng cũ không tô xanh số cân đang hiển thị ở xưởng mới");
         foreach(var silent in new[]{false,true})
         {
             var replay=Send(Payload(),silent);
-            Check(Status(replay)==200 && (bool?)Body(replay)["duplicated"]==true && schema.Set<HQ_PhieuCan>().Count()==1 && uiAdds==1,
+            Check(Status(replay)==200 && (bool?)Body(replay)["duplicated"]==true && schema.Set<HQ_PhieuCan>().Count()==1 && uiAdds==0,
                 "Gửi lại cùng Id xác nhận, không INSERT/UI cộng lại: "+silent);
+        }
+        var legacyReplay=Payload();legacyReplay.Remove("MaLoaiNguyenLieu");
+        var legacyAck=Send(legacyReplay);
+        Check(Status(legacyAck)==200 && (bool?)Body(legacyAck)["duplicated"]==true && schema.Set<HQ_PhieuCan>().Count()==1,
+            "Firmware cũ thiếu nguyên liệu: xác nhận phiếu cùng Id đã lưu mà không ghi đè");
+        var unknownLegacy=Payload("20261022154058");unknownLegacy.Remove("MaLoaiNguyenLieu");
+        Check(Status(Send(unknownLegacy))==400 && schema.Set<HQ_PhieuCan>().Count()==1,
+            "Firmware cũ thiếu nguyên liệu và không có Id: không mượn từ phiếu gần đó");
+        var unmatchedReportRow = (JObject)legacyReport.Rows[0].DeepClone();
+        unmatchedReportRow["Id"] = "7779520.20261022154058";
+        unmatchedReportRow["NgayGio"] = "20261022154058";
+        var rejectedReport = legacyReport with { Rows = new JArray(unmatchedReportRow) };
+        using (var importDb = new TestDb(connection, schema.Model))
+        {
+            try
+            {
+                await ScaleReportSync.ReplaceAsync(importDb, rejectedReport, "1", Path.GetTempPath());
+                Check(false, "Báo cáo cũ không được thay dữ liệu khi không tìm thấy Id");
+            }
+            catch (ArgumentException ex)
+            {
+                Check(ex.Message.Contains("7779520.20261022154058") &&
+                    schema.Set<HQ_PhieuCan>().AsNoTracking().Single().MaLoaiNguyenLieu == "DuaLUOI",
+                    "Id không tồn tại: báo đúng phiếu và giữ nguyên dữ liệu SQL");
+            }
         }
         foreach(var (field,value) in new (string,JToken)[]
         {
             ("STT",1),("TheId","OTHER"),("MaNhanVien","OTHER"),("TrongLuongNhan",1.41m),
             ("TrongLuongTare",.1m),("NgayGio","20261022154100"),("MaLo","OTHER"),
-            ("MaSize","OTHER"),("MaThanhPham","OTHER"),("MaLoaiNguyenLieu","OTHER"),("MaXuong","2")
+            ("MaSize","OTHER"),("MaThanhPham","OTHER"),("MaLoaiNguyenLieu","OTHER")
         })
         {
             var p=Payload();p[field]=value;
@@ -150,20 +240,26 @@ if (args.Contains("--sql-localdb"))
         Check(closeIds.Count(x=>Status(x)==200)==1 && closeIds.Count(x=>Status(x)==400)==1,
             "Khóa thẻ giữ luật offline chống trùng xuyên hai Id đồng thời");
 
+        machine.MaXuong="1";
         uiFails=true;
         Check(Status(Send(Payload("20261022154500")))==200 && schema.Set<HQ_PhieuCan>().Any(x=>x.Id=="7779520.20261022154500"),
             "Lỗi AddItem sau COMMIT không biến phiếu đã lưu thành HTTP 400");
         Check(Status(Send(Payload("20261022154600"),true))==200,"Lỗi Notify sau COMMIT không làm PostSilent báo thất bại");
+        Check(machine.IsStated && machine.TrongLuong==1.4m,"Ô trọng lượng nhận cờ xanh sau HTTP COMMIT thành công");
         uiFails=false;
+        machine.IsStated=false;
         schema.Database.ExecuteSqlRaw("ALTER TABLE dbo.HQ_PhieuCan ADD CONSTRAINT CK_HttpBackupTest CHECK (STT <> -999)");
         var sqlFail=Payload("20261022154700");sqlFail["STT"]=-999;
         var failure=Send(sqlFail);
         Check(Status(failure)==503 && (string?)Body(failure)["SaveStatus"]==HqOnlineResponse.Unknown &&
             !schema.Set<HQ_PhieuCan>().Any(x=>x.Id==(string)sqlFail["Id"]!),"SQL lỗi rollback, không ACK hoặc giả đã lưu");
+        Check(!machine.IsStated,"SQL không lưu thì không bật màu xanh");
+        machine.MaXuong="99";
         Check(!Body(failure).ToString().Contains("CK_HttpBackupTest"),"Không lộ chi tiết lỗi SQL trong response");
         sqlFail["STT"]=0;
         Check(Status(Send(sqlFail))==200,"Retry Id gốc sau lỗi ghi không bị kẹt khóa");
         var noHistory=Payload("20260930100000");
+        noHistory["MaXuong"]=machine.MaXuong;
         Check(Status(Send(noHistory))==400 && !schema.Set<HQ_PhieuCan>().Any(x=>x.Id==(string)noHistory["Id"]!),
             "Không đoán xưởng hiện tại cho phiếu trước mốc lịch sử");
 
@@ -232,9 +328,174 @@ if (args.Contains("--sql-localdb"))
         Check(replayReply.Item1 && JsonConvert.DeserializeObject<DataLiteRes>(replayReply.Item2)!.TongSoRoCan==1 && uiAdds==addsBeforeReplay,
             "CommitLite retry sau mất cấu hình/cache vẫn xác nhận tổng đúng, không thêm UI/phiếu");
 
+        schema.Add(new MayCan { Id = "7779520", DisplayName = "CSV TEST", WKv = AppKV.Hq, MaXuong = "1",
+            SCode = "", Par1 = "", Par2 = "", Par3 = "", Par4 = "" });
+        schema.Add(new HQ_LoaiNguyenLieu { Id = "MANUAL-NL", Ten = "Nguyên liệu test", SuDung = true });
+        schema.SaveChanges();
+        ScaleReportSync.Report CsvAt(string time)
+        {
+            var row = (JObject)legacyReport.Rows[0].DeepClone();
+            row["Id"] = "7779520." + time;
+            row["NgayGio"] = time;
+            row["Ngay"] = time[..8];
+            return legacyReport with { Day = DateOnly.ParseExact(time[..8], "yyyyMMdd"), Rows = new JArray(row) };
+        }
+        using (var importDb = new TestDb(connection, schema.Model))
+        {
+            var downloaded = CsvAt("20261022154058");
+            var report = ScaleReportSync.ReadSnapshotCsv(downloaded, ScaleReportSync.CreateSnapshotCsv(downloaded));
+            var counts = await ScaleReportCsvMerge.RunAsync(importDb, report, "1", "", save: true);
+            Check(counts.Added == 1 && counts.Nearest == 1 &&
+                schema.Set<HQ_PhieuCan>().AsNoTracking().Single(x => x.Id == "7779520.20261022154058").MaLoaiNguyenLieu == "DuaLUOI",
+                "CSV bổ sung Id thiếu bằng nguyên liệu của phiếu SQL gần nhất");
+            await CheckSyncNotice(report, counts, "22/10/2026: Đủ 1/1 phiếu (thêm 1)");
+            var again = await ScaleReportCsvMerge.RunAsync(importDb, report, "1", "", save: true);
+            Check(again.Added == 0 && again.Existing == 1, "Nạp lại CSV không ghi đè hoặc ghi trùng");
+            await CheckSyncNotice(report, again, "22/10/2026: Đủ 1/1 phiếu (thêm 0)");
+            var noReference = CsvAt("20261021102001");
+            var preview = await ScaleReportCsvMerge.RunAsync(importDb, noReference, "1", "", save: false);
+            Check(preview.Unresolved == 1 && !schema.Set<HQ_PhieuCan>().Any(x => x.Id == "7779520.20261021102001"),
+                "Không có phiếu cùng ngày phải chọn thủ công và xem trước không ghi SQL");
+            var chosen = await ScaleReportCsvMerge.RunAsync(importDb, noReference, "1", "MANUAL-NL", save: true);
+            Check(chosen.Manual == 1 && schema.Set<HQ_PhieuCan>().AsNoTracking()
+                .Single(x => x.Id == "7779520.20261021102001").MaLoaiNguyenLieu == "MANUAL-NL",
+                "Phiếu không có tham chiếu dùng nguyên liệu người vận hành chọn");
+            var otherDayComplete = await ScaleReportCsvMerge.RunAsync(importDb, noReference, "1", "", save: false);
+            await CheckSyncNotice(noReference, otherDayComplete, "21/10/2026: Đủ 1/1 phiếu (thêm 0)");
+        }
+        var previousId = "7779520.20261022154058";
+        await schema.Set<HQ_PhieuCan>().Where(x => x.Id == previousId).ExecuteUpdateAsync(set => set
+            .SetProperty(x => x.TrongLuong, 9.750m).SetProperty(x => x.TrongLuongTare, .710m)
+            .SetProperty(x => x.GhiChu, "Giữ ghi chú SQL"));
+        var changedReport = CsvAt("20261022154058") with { Net = 9.760m };
+        changedReport.Rows[0]!["TrongLuongNhan"] = "9.760";
+        changedReport.Rows[0]!["TrongLuongTare"] = "0.710";
+        var oldDayCount = await schema.Set<HQ_PhieuCan>().CountAsync(x => x.MayCan == "7779520" && x.Ngay == changedReport.Day);
+        var sqlOnlyId = "7779520.20261022154059";
+        var sqlOnlyBefore = JObject.FromObject(await schema.Set<HQ_PhieuCan>().AsNoTracking().SingleAsync(x => x.Id == sqlOnlyId));
+        using (var correctionDb = new TestDb(connection, schema.Model))
+        {
+            try
+            {
+                await ScaleReportCsvMerge.RunAsync(correctionDb, changedReport, "1", "", save:true);
+                Check(false, "Nạp CSV thường không được tự ghi đè");
+            }
+            catch (ArgumentException ex)
+            {
+                Check(ex.Message.Contains("Không ghi đè"), "Nạp CSV thường vẫn chặn ghi đè");
+            }
+            var preview = await ScaleReportCsvMerge.RunAsync(correctionDb, changedReport, "1", "", save:false, correctFromScale:true);
+            Check(preview.Added == 0 && preview.Corrections.Single().Before.Net == 9.750m &&
+                preview.Corrections.Single().After.Net == 9.760m &&
+                await schema.Set<HQ_PhieuCan>().AsNoTracking().AnyAsync(x => x.Id == previousId && x.TrongLuong == 9.750m),
+                "Kiểm tra trước khi đồng bộ nhận đúng chênh lệch 9.750 → 9.760 và chưa sửa SQL");
+            var corrected = await ScaleReportCsvMerge.RunAsync(correctionDb, changedReport, "1", "", save:true, correctFromScale:true);
+            var updated = await schema.Set<HQ_PhieuCan>().AsNoTracking().SingleAsync(x => x.Id == previousId);
+            Check(corrected.Added == 0 && corrected.Corrections.Count == 1 && updated.TrongLuong == 9.760m &&
+                updated.TrongLuongTare == .710m && updated.MaLoaiNguyenLieu == "DuaLUOI" &&
+                updated.GhiChu == "Giữ ghi chú SQL" && updated.MaXuong == "1" &&
+                await schema.Set<HQ_PhieuCan>().CountAsync(x => x.MayCan == "7779520" && x.Ngay == changedReport.Day) == oldDayCount,
+                "Sync tự cập nhật đúng Id theo cân, giữ mã nguyên liệu cũ khi báo cáo thiếu, không xóa phiếu SQL");
+            var sqlOnlyAfter = JObject.FromObject(await schema.Set<HQ_PhieuCan>().AsNoTracking().SingleAsync(x => x.Id == sqlOnlyId));
+            Check(JToken.DeepEquals(sqlOnlyBefore, sqlOnlyAfter), "Phiếu chỉ có trên SQL cùng cân/ngày được giữ nguyên toàn bộ sau Sync");
+            await CheckSyncNotice(changedReport, corrected, "22/10/2026: Đủ 1/1 phiếu (thêm 0, cập nhật 1)");
+            var repeated = await ScaleReportCsvMerge.RunAsync(correctionDb, changedReport, "1", "", save:true, correctFromScale:true);
+            Check(repeated.Added == 0 && repeated.Existing == 1 && repeated.Corrections.Count == 0, "Sync lại không cập nhật phiếu đã khớp");
+            var wrongTime = changedReport with { Rows = (JArray)changedReport.Rows.DeepClone() };
+            wrongTime.Rows[0]!["NgayGio"] = "20261022154057";
+            try
+            {
+                await ScaleReportCsvMerge.RunAsync(correctionDb, wrongTime, "1", "", save:true, correctFromScale:true);
+                Check(false, "Không được đổi giờ của Id đã lưu");
+            }
+            catch (ArgumentException ex)
+            {
+                Check(ex.Message.Contains("khác giờ cân"), "Không ghi đè khi Id cũ có giờ cân khác");
+            }
+        }
         schema.Database.ExecuteSqlRaw("DELETE dbo.LichSuXuongMayCan");
         Check(Status(Send(Payload()))==200,"Retry đã lưu không phụ thuộc cấu hình/lịch sử hiện tại bị thay đổi");
         Check(Status(Send(Payload("20261022155000")))==400,"Phiếu mới vẫn cần xưởng lịch sử, không bỏ kiểm tra theo retry");
+
+        var offlineMachines = Enumerable.Range(0, 12).Select(i => new MayCan
+        {
+            Id = (97000000 + i).ToString(), DisplayName = "HTTP LOAD", WKv = AppKV.Hq, MaXuong = "1"
+        }).ToDictionary(x => x.Id);
+        schema.AddRange(offlineMachines.Keys.Select(id => new LichSuXuongMayCan
+            { MayCan = id, MaXuong = "1", TuThoiGian = new DateTime(2026, 10, 1) }));
+        await schema.SaveChangesAsync();
+        var offlineProxy = Proxy<IMayCansService>((m, a) => m.Name switch
+        {
+            "Find" => offlineMachines.GetValueOrDefault((string)a![0]!),
+            "CommandSetNhanVien" => Task.FromResult(true),
+            "AddItem" or "NotifyItemChanged" => null,
+            _ => throw new Exception("Unexpected service: " + m.Name)
+        });
+        var offlineTimer = System.Diagnostics.Stopwatch.StartNew();
+        var ackMs = new List<double>();
+        for (var round = 0; round < 10; round++)
+        {
+            var at = new DateTime(2026, 10, 22, 16, 0, 0).AddMinutes(round);
+            var timestamp = at.ToString("yyyyMMddHHmmss");
+            var batch = offlineMachines.Keys.Select((id, i) => (Id: id, Card: (2000000000L + i).ToString())).ToArray();
+            var replies = await Task.WhenAll(batch.Select(device => Task.Run(() =>
+            {
+                var payload = Payload(timestamp);
+                payload["Id"] = device.Id + "." + timestamp;
+                payload["MayCan"] = device.Id;
+                payload["TheId"] = device.Card;
+                var start = System.Diagnostics.Stopwatch.GetTimestamp();
+                var result = new TestController(offlineProxy, main, () => new TestDb(connection, schema.Model)).PostSilent(payload);
+                return (Result: result, AckMs: System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+            })));
+            ackMs.AddRange(replies.Select(x => x.AckMs));
+            Check(replies.All(x => Status(x.Result) == 200 && (bool?)Body(x.Result)["duplicated"] == false),
+                $"Offline HTTP đợt {round + 1}: cả 12 cân lưu thành công");
+            var ids = batch.Select(x => x.Id + "." + timestamp).ToArray();
+            var persisted = await schema.Set<HQ_PhieuCan>().AsNoTracking().Where(x => ids.Contains(x.Id)).ToListAsync();
+            Check(persisted.Count == batch.Length && batch.All(device => persisted.Any(x => x.Id == device.Id + "." + timestamp &&
+                x.MayCan == device.Id && x.NgayGio == at && x.MaXuong == "1" && x.TrongLuong == 1.4m &&
+                x.TrongLuongTare == 0m && x.MaLoaiNguyenLieu == "DuaLUOI" && x.MaNhanVien == "0030" && x.TheId == device.Card)),
+                $"Offline SQL đợt {round + 1}: đối chiếu đúng 12 phiếu");
+        }
+        Console.WriteLine($"LOAD HTTP: 120 phiếu, 12 cân mỗi đợt, {offlineTimer.Elapsed.TotalSeconds:F2}s gồm truy vấn xác minh.");
+        ackMs.Sort();
+        Console.WriteLine($"HTTP ACK LOCALDB: p50={ackMs[(int)Math.Ceiling(ackMs.Count*.50)-1]:F2}ms p95={ackMs[(int)Math.Ceiling(ackMs.Count*.95)-1]:F2}ms max={ackMs[^1]:F2}ms; controller→SQL commit→action response, exclude IIS/network.");
+
+        var webBuilder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });
+        webBuilder.Logging.ClearProviders();
+        webBuilder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var web = webBuilder.Build();
+        web.MapPost("/backup-test", async (HttpContext ctx) =>
+        {
+            using var reader = new StreamReader(ctx.Request.Body);
+            var payload = await reader.ReadToEndAsync(ctx.RequestAborted);
+            var reply = new TestController(offlineProxy, main, () => new TestDb(connection, schema.Model)).PostSilent(payload);
+            return Results.Text(Body(reply).ToString(Formatting.None), "application/json", statusCode: Status(reply));
+        });
+        await web.StartAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(web.Services.GetRequiredService<IServer>()
+            .Features.Get<IServerAddressesFeature>()!.Addresses.Single()) };
+        var sentAt = "20261022170000";
+        var measurements = await Task.WhenAll(offlineMachines.Keys.Select(async (id, i) =>
+        {
+            var payload = Payload(sentAt);
+            var ticketId = id + "." + sentAt;
+            payload["Id"] = ticketId;
+            payload["MayCan"] = id;
+            payload["TheId"] = (2000000000L + i).ToString();
+            using var content = new StringContent(payload.ToString(Formatting.None), System.Text.Encoding.UTF8, "application/json");
+            var start = System.Diagnostics.Stopwatch.GetTimestamp();
+            using var response = await client.PostAsync("/backup-test", content);
+            var body = JObject.Parse(await response.Content.ReadAsStringAsync());
+            return (Id: ticketId, Valid: response.IsSuccessStatusCode && (string?)body["Id"] == ticketId &&
+                (bool?)body["duplicated"] == false, Ms: System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+        }));
+        var networkIds = measurements.Select(x => x.Id).ToArray();
+        Check(measurements.All(x => x.Valid) && await schema.Set<HQ_PhieuCan>().CountAsync(x => networkIds.Contains(x.Id)) == 12,
+            "12 cân nhận phản hồi HTTP qua localhost, tất cả Id đã được SQL ghi");
+        Console.WriteLine($"HTTP ACK LOOPBACK: 12/12, fastest={measurements.Min(x=>x.Ms):F2}ms slowest={measurements.Max(x=>x.Ms):F2}ms (cold HTTP route, not IIS).");
+        await web.StopAsync();
     }
     finally { schema.Database.EnsureDeleted(); }
 }
@@ -256,7 +517,7 @@ sealed class TestController(IMayCansService machines,IMainService main,Func<dbPM
 sealed class SchemaDb(string connection):DbContext
 {
     protected override void OnConfiguring(DbContextOptionsBuilder b)=>b.UseSqlServer(connection);
-    protected override void OnModelCreating(ModelBuilder m) {m.Entity<HQ_PhieuCan>();m.Entity<LichSuXuongMayCan>();m.Entity<CheckInOut>();m.Entity<ScaleAttendanceScan>();}
+    protected override void OnModelCreating(ModelBuilder m) {m.Entity<HQ_PhieuCan>();m.Entity<LichSuXuongMayCan>();m.Entity<CheckInOut>();m.Entity<ScaleAttendanceScan>();m.Entity<MayCan>();m.Entity<HQ_LoaiNguyenLieu>();}
 }
 sealed class TestCommit(IMayCansService machines,IMainService main,Func<dbPMScontext> factory)
     :CommitService(machines,null!,main,Options.Create(new ScaleAttendanceOptions()))

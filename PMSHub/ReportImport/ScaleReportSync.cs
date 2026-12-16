@@ -20,16 +20,61 @@ public sealed class ScaleReportSync(IHttpClientFactory clients, IWebHostEnvironm
     public sealed record Result(int Removed, int Imported, decimal Net, string Backup);
     private const int PageSize = 400;
     private const int MaximumRows = 200_000;
+    private static readonly string[] SnapshotColumns = ["Id", "Ngay", "NgayGio", "MayCan", "STT", "MaLo", "MaSize",
+        "MaThanhPham", "MaLoaiNguyenLieu", "MaNhanVien", "MaNhanVienPhucVu", "MaNhanVienBanKiem", "TheId",
+        "TrongLuongNhan", "TrongLuongTare", "ChiSanLuong"];
+
+    public async Task<(string Name, Report Report)> StageDownloadedCsvAsync(Report report, CancellationToken cancellation = default)
+    {
+        var csv = CreateSnapshotCsv(report);
+        var staged = ReadSnapshotCsv(report, csv);
+        var directory = Path.Combine(environment.ContentRootPath, "App_Data", "ScaleReportSync");
+        Directory.CreateDirectory(directory);
+        var name = $"baocaochitiet{report.Day:yyyyMMdd}-{Guid.NewGuid():N}.csv";
+        await File.WriteAllTextAsync(Path.Combine(directory, name), csv, cancellation);
+        return (name, staged);
+    }
+
+    public static string CreateSnapshotCsv(Report report)
+    {
+        static string Csv(string value) => "\"" + value.Replace("\"", "\"\"") + "\"";
+        var csv = new System.Text.StringBuilder("\uFEFF").AppendLine(string.Join(",", SnapshotColumns));
+        foreach (var row in report.Rows)
+            csv.AppendLine(string.Join(",", SnapshotColumns.Select(key => Csv(
+                row[key] is not { } value || value.Type == JTokenType.Null ? "" :
+                value.Type == JTokenType.String ? value.Value<string>() ?? "" : value.ToString(Formatting.None)))));
+        return csv.ToString();
+    }
+
+    public static Report ReadSnapshotCsv(Report report, string csv)
+    {
+        using var reader = new Microsoft.VisualBasic.FileIO.TextFieldParser(new StringReader(csv.TrimStart('\uFEFF')))
+        {
+            HasFieldsEnclosedInQuotes = true,
+            TrimWhiteSpace = false
+        };
+        reader.SetDelimiters(",");
+        if (reader.ReadFields() is not { } columns || !columns.SequenceEqual(SnapshotColumns))
+            throw new ArgumentException("Cấu trúc CSV tải từ cân không hợp lệ. Chưa ghi SQL.");
+        var rows = new JArray();
+        while (!reader.EndOfData)
+        {
+            var values = reader.ReadFields();
+            if (values == null || values.Length != SnapshotColumns.Length || rows.Count >= report.Rows.Count)
+                throw new ArgumentException("CSV tải từ cân sai số cột hoặc số phiếu. Chưa ghi SQL.");
+            var row = new JObject();
+            for (var i = 0; i < SnapshotColumns.Length; i++) row.Add(SnapshotColumns[i], values[i]);
+            rows.Add(row);
+        }
+        if (rows.Count != report.Rows.Count)
+            throw new ArgumentException("CSV tải từ cân thiếu phiếu. Chưa ghi SQL.");
+        return report with { Rows = rows };
+    }
 
     public async Task<Report> DownloadAsync(string machine, string address, DateOnly day,
         CancellationToken cancellation = default)
     {
-        if (!IPAddress.TryParse(address, out var ip) || IPAddress.IsLoopback(ip) ||
-            ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
-            throw new ArgumentException("IP cân không hợp lệ. Chọn đúng cân đã đăng ký.");
-        var bytes = ip.GetAddressBytes();
-        if (!(bytes[0] == 10 || bytes[0] == 192 && bytes[1] == 168 ||
-              bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31))
+        if (!TryGetReportAddress(address, out var ip))
             throw new ArgumentException("Chỉ tải báo cáo từ IP cân trong mạng nội bộ.");
         if (day > DateOnly.FromDateTime(ScaleWorkshopHistory.BusinessNow()))
             throw new ArgumentException("Không đồng bộ ngày tương lai.");
@@ -57,6 +102,16 @@ public sealed class ScaleReportSync(IHttpClientFactory clients, IWebHostEnvironm
         var report = new Report(machine, day, rows, before.Net);
         Validate(report);
         return report;
+    }
+
+    public static bool TryGetReportAddress(string? address,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IPAddress? ip)
+    {
+        if (!IPAddress.TryParse(address, out ip) ||
+            ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) return false;
+        var bytes = ip.GetAddressBytes();
+        return bytes[0] == 10 || bytes[0] == 192 && bytes[1] == 168 ||
+            bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31;
     }
 
     public static JArray ReadEnvelope(string json)
@@ -110,7 +165,7 @@ public sealed class ScaleReportSync(IHttpClientFactory clients, IWebHostEnvironm
                 !DateTime.TryParseExact(timeText, "yyyyMMddHHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var time) ||
                 DateOnly.FromDateTime(time) != report.Day || time > ScaleWorkshopHistory.BusinessNow() ||
                 Text("Ngay") != report.Day.ToString("yyyyMMdd", CultureInfo.InvariantCulture))
-                throw new ArgumentException("Báo cáo trùng Id, sai cân hoặc sai ngày. Chưa thay dữ liệu SQL.");
+                throw new ArgumentException($"Phiếu {id} bị trùng Id, sai mã cân hoặc sai ngày. Chưa ghi SQL.");
             var net = Number(row, "TrongLuongNhan");
             var tare = Number(row, "TrongLuongTare");
             if (!HqWeightValues.IsValidTicket(net, tare) ||
@@ -123,7 +178,9 @@ public sealed class ScaleReportSync(IHttpClientFactory clients, IWebHostEnvironm
             {
                 Id = id, MayCan = machine, Ngay = report.Day, NgayGio = time, STT = ordinal,
                 MaLo = Text("MaLo", required: false), MaSize = Text("MaSize", required: false),
-                MaThanhPham = Text("MaThanhPham", required: false), MaLoaiNguyenLieu = Text("MaLoaiNguyenLieu", required: false),
+                MaThanhPham = Text("MaThanhPham", required: false),
+                MaLoaiNguyenLieu = row["MaLoaiNguyenLieu"] == null || row["MaLoaiNguyenLieu"]!.Type == JTokenType.Null
+                    ? "" : Text("MaLoaiNguyenLieu", required: false),
                 MaNhanVien = Text("MaNhanVien"), TheId = card, TheIdNhanVien = card,
                 MaNhanVienPhucVu = Text("MaNhanVienPhucVu", required: false),
                 MaNhanVienBanKiem = Text("MaNhanVienBanKiem", required: false),
@@ -163,11 +220,14 @@ public sealed class ScaleReportSync(IHttpClientFactory clients, IWebHostEnvironm
         if (items.Count == 0) throw new ArgumentException("Báo cáo rỗng. Không thay dữ liệu SQL.");
         if (string.IsNullOrWhiteSpace(workshop) || workshop.Length > 50)
             throw new ArgumentException("Chưa xác định xưởng.");
-        var history = await db.LichSuXuongMayCans.AsNoTracking().Where(x => x.MayCan == report.Machine)
+        var lastTicketTime = items.Max(x => x.NgayGio);
+        var history = await db.LichSuXuongMayCans.AsNoTracking()
+            .Where(x => x.MayCan == report.Machine && x.TuThoiGian <= lastTicketTime)
             .OrderByDescending(x => x.TuThoiGian).ToListAsync(cancellation);
         foreach (var item in items)
         {
-            item.MaXuong = history.Count == 0 ? workshop : history.FirstOrDefault(x => x.TuThoiGian <= item.NgayGio)?.MaXuong ?? "";
+            item.MaXuong = ScaleWorkshopHistory.RequireBackupWorkshop(
+                ScaleWorkshopHistory.ResolveDescending(history, item.NgayGio), item.Id);
             if (item.MaXuong != workshop)
                 throw new InvalidOperationException("Ngày báo cáo khác lịch sử xưởng đăng nhập. Không thay dữ liệu.");
         }
@@ -177,6 +237,12 @@ public sealed class ScaleReportSync(IHttpClientFactory clients, IWebHostEnvironm
         var old = await existing.AsNoTracking().ToListAsync(cancellation);
         if (old.Any(x => x.MaXuong != workshop))
             throw new InvalidOperationException("Phiếu SQL hiện có thuộc xưởng khác. Không thay dữ liệu.");
+        var existingById = old.ToDictionary(x => x.Id, StringComparer.Ordinal);
+        foreach (var item in items)
+        {
+            existingById.TryGetValue(item.Id, out var previous);
+            HqWeightBackupProcessor.ResolveMissingMaterial(item, previous);
+        }
         Directory.CreateDirectory(backupRoot);
         // GUID filename never uses user/machine input; backups stay outside wwwroot.
         var backup = Guid.NewGuid().ToString("N") + ".json";
@@ -187,15 +253,8 @@ public sealed class ScaleReportSync(IHttpClientFactory clients, IWebHostEnvironm
         }, Formatting.Indented), cancellation);
         // Keep a lossless CSV alongside the rollback archive. Unlike the browser export,
         // it includes original size/product/material codes, not only display names.
-        var columns = new[] { "Id", "Ngay", "NgayGio", "MayCan", "STT", "MaLo", "MaSize", "MaThanhPham",
-            "MaLoaiNguyenLieu", "MaNhanVien", "MaNhanVienPhucVu", "MaNhanVienBanKiem", "TheId",
-            "TrongLuongNhan", "TrongLuongTare", "ChiSanLuong" };
-        static string Csv(string value) => "\"" + value.Replace("\"", "\"\"") + "\"";
-        var csv = new System.Text.StringBuilder("\uFEFF").AppendLine(string.Join(",", columns));
-        foreach (var row in report.Rows)
-            csv.AppendLine(string.Join(",", columns.Select(key => Csv(row[key]!.ToString()))));
         await File.WriteAllTextAsync(Path.Combine(backupRoot, Path.GetFileNameWithoutExtension(backup) + ".source.csv"),
-            csv.ToString(), cancellation);
+            CreateSnapshotCsv(report), cancellation);
         await existing.ExecuteDeleteAsync(cancellation);
         db.HqPhieuCans.AddRange(items);
         await db.SaveChangesAsync(cancellation);

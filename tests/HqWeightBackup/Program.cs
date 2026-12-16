@@ -64,10 +64,15 @@ var originalCard=saved.TheId;saved.TheId="OTHER_CARD";
 Assert(!HqWeightBackupProcessor.MatchesExisting(saved,normalized),"Sync rejects same Id with different raw card");saved.TheId=originalCard;
 normalized.TrongLuong=9;Assert(!HqWeightBackupProcessor.MatchesExisting(saved,normalized),"Never overwrite changed weight");
 normalized=HqWeightBackupProcessor.Normalize(Record(),"7779520",now);
-HqWeightBackupProcessor.ResolveHistoricalMetadata(normalized,new[]{new HqWeightBackupProcessor.HistoricalMetadata("CD001","1")});
-Assert(normalized.MaLoaiNguyenLieu=="CD001" && normalized.MaXuong=="1","Unique historical metadata");
-Reject(()=>HqWeightBackupProcessor.ResolveHistoricalMetadata(normalized,Array.Empty<HqWeightBackupProcessor.HistoricalMetadata>()),"Missing reference");
-Reject(()=>HqWeightBackupProcessor.ResolveHistoricalMetadata(normalized,new[]{new HqWeightBackupProcessor.HistoricalMetadata("CD001","1"),new HqWeightBackupProcessor.HistoricalMetadata("OTHER","2")}),"Ambiguous reference");
+Reject(()=>HqWeightBackupProcessor.ResolveMissingMaterial(normalized,null),"Missing material cannot use current configuration");
+var otherId=HqWeightBackupProcessor.Normalize(Record(1),"7779520",now);
+otherId.MaLoaiNguyenLieu="CD001";otherId.MaXuong="1";
+Reject(()=>HqWeightBackupProcessor.ResolveMissingMaterial(normalized,otherId),"Never borrow material from a different ticket");
+normalized.MaXuong="2";
+Reject(()=>HqWeightBackupProcessor.ResolveMissingMaterial(normalized,saved),"Do not borrow material from a conflicting workshop");
+normalized.MaXuong="1";
+HqWeightBackupProcessor.ResolveMissingMaterial(normalized,saved);
+Assert(normalized.MaLoaiNguyenLieu=="CD001","Reuses material from the exact stored ticket only");
 var scan=new CheckInOut {Id="7779520.20261012100000",MaChamCong="0000000001",MaSoMay=7779520,ThoiGian=new DateTime(2026,10,12,10,0,0),TrangThai="Vào"};
 Assert(HqWeightBackupProcessor.ValidateHistoricalScan(scan,7779520,saved.NgayGio,16)==null,"Historical open at weighing time, irrespective of now/later checkout");
 scan.TrangThai="Ra";Assert(HqWeightBackupProcessor.ValidateHistoricalScan(scan,7779520,saved.NgayGio,16)!=null,"Already checked out at weighing");
@@ -127,6 +132,14 @@ Assert(ScaleWorkshopHistory.Resolve(workshopHistory,"missing",baseline.AddDays(2
 Assert(ScaleWorkshopHistory.Resolve(workshopHistory,"999",baseline.AddHours(6))=="9","Do not mix history of different scales");
 var unknownPeriod=workshopHistory.Append(new Models.Repos.Models.LichSuXuongMayCan {MayCan="7779520",MaXuong=null,TuThoiGian=baseline.AddDays(3)});
 Assert(ScaleWorkshopHistory.Resolve(unknownPeriod,"7779520",baseline.AddDays(4))==null,"Unassigned interval does not fall through to previous workshop");
+var timeline = unknownPeriod.Where(x => x.MayCan == "7779520").OrderByDescending(x => x.TuThoiGian).ToArray();
+foreach (var hour in Enumerable.Range(-1, 100))
+{
+    var time = baseline.AddHours(hour);
+    Assert(ScaleWorkshopHistory.ResolveDescending(timeline, time) == ScaleWorkshopHistory.Resolve(unknownPeriod, "7779520", time),
+        $"Batch lookup matches historical lookup at {time:s}");
+}
+Reject(() => ScaleWorkshopHistory.RequireBackupWorkshop(null, saved.Id), "New backup must not use current workshop without history");
 Assert(typeof(Models.Repos.Models.CheckInOut).GetProperty("MaXuong")!=null,"CheckInOut can persist workshop snapshot");
 var transferMethod=typeof(ScaleAttendanceTransferService).GetMethod("Transfer")!;
 Assert(!transferMethod.GetParameters().Any(p=>p.ParameterType==typeof(DateTime)||p.ParameterType==typeof(DateTimeOffset)),"Transfer API has no client-controlled timestamp parameter");
@@ -141,7 +154,10 @@ foreach (var pair in new[] {
 foreach(var invalid in new string?[]{null,""," ","http://","http://http://192.168.0.234","ftp://scale.local","http://user:pass@scale.local","http://scale.local/path"}) {
     var rejected=false;try{DeviceSettingsAddress.Parse(invalid);}catch(ArgumentException){rejected=true;}
     Assert(rejected,"Invalid device address gets clear validation, not raw URI exception");
+    Assert(DeviceSettingsAddress.TryGetWebUri(invalid) == null, "Invalid address must not be an open-device link");
 }
+Assert(DeviceSettingsAddress.TryGetWebUri("10.154.59.92")?.AbsoluteUri == "http://10.154.59.92/",
+    "Device shortcut opens the web root, not a device API endpoint");
 Console.WriteLine($"PASS: {checks} HQ backup, workshop-history, device-address and firmware payload checks. In-memory only; no SQL connection or firmware commands.");
 
 public class MockCommit : DispatchProxy {

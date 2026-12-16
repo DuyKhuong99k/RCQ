@@ -71,7 +71,7 @@ public static class HqHttpBackupWriter
             // Keep original Id/time/codes; never re-stamp an offline ticket at upload time.
             Id = id, STT = stt, Ngay = DateOnly.FromDateTime(time), NgayGio = time,
             MayCan = machine, MaLo = Text("MaLo"), MaSize = Text("MaSize"), MaThanhPham = Text("MaThanhPham"),
-            MaLoaiNguyenLieu = Text("MaLoaiNguyenLieu"), MaNhanVien = Text("MaNhanVien"),
+            MaLoaiNguyenLieu = Text("MaLoaiNguyenLieu", required: false), MaNhanVien = Text("MaNhanVien"),
             TheId = card, TheIdNhanVien = card, TrongLuong = weight, TrongLuongTare = tare,
             MaXuong = Text("MaXuong", required: false), MaNhanVienPhucVu = "", MaNhanVienBanKiem = "",
             ChiSanLuong = true, Status = 1, GhiChu = ""
@@ -89,6 +89,12 @@ public static class HqHttpBackupWriter
                 @LockOwner='Transaction',@LockTimeout=5000;
             IF @result<0 THROW 51001,N'Không khóa được phiếu backup.',1;");
         var existing = db.HqPhieuCans.AsNoTracking().SingleOrDefault(x => x.Id == requested.Id);
+        var historicalWorkshop = ScaleWorkshopHistory.Resolve(db, requested.MayCan, requested.NgayGio);
+        // The firmware may send the current workshop when replaying an old ticket.
+        // Only the effective workshop at the original ticket time is authoritative.
+        if (!string.IsNullOrWhiteSpace(historicalWorkshop))
+            requested.MaXuong = historicalWorkshop;
+        HqWeightBackupProcessor.ResolveMissingMaterial(requested, existing);
         if (existing != null)
         {
             // A retry after machine configuration changes must compare with the original ticket,
@@ -99,13 +105,7 @@ public static class HqHttpBackupWriter
             return new(existing, false);
         }
 
-        var historicalWorkshop = ScaleWorkshopHistory.Resolve(db, requested.MayCan, requested.NgayGio);
-        if (string.IsNullOrWhiteSpace(historicalWorkshop))
-            throw new ArgumentException("Chưa xác định xưởng tại giờ backup. Kiểm tra lịch sử chuyển xưởng.");
-        if (historicalWorkshop.Length > 50 || (!string.IsNullOrWhiteSpace(requested.MaXuong) &&
-            !string.Equals(requested.MaXuong, historicalWorkshop, StringComparison.OrdinalIgnoreCase)))
-            throw new ArgumentException("Xưởng phiếu backup khác lịch sử chuyển cân.");
-        requested.MaXuong = historicalWorkshop;
+        requested.MaXuong = ScaleWorkshopHistory.RequireBackupWorkshop(historicalWorkshop, requested.Id);
         // Preserve the existing offline 30-second policy; do not impose it on online LITE.
         if (HqWeightDuplicatePolicy.HasDuplicate(db, requested))
             throw new ArgumentException(HqWeightDuplicatePolicy.ErrorMessage);

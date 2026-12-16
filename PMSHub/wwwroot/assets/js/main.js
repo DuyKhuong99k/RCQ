@@ -8,6 +8,33 @@ let menu, animate;
 
 (function () {
 
+    // Use the same state class as the mobile sidebar CSS, without waiting for
+    // the theme helper's animation or for Blazor to finish rendering.
+    const mobileMenu = window.matchMedia('(max-width: 1199.98px)');
+    const setMobileMenu = expanded => {
+        document.documentElement.classList.toggle('layout-menu-expanded', expanded);
+        document.querySelector('#layout-navbar [aria-controls="layout-menu"]')
+            ?.setAttribute('aria-expanded', String(expanded));
+    };
+    document.addEventListener('click', event => {
+        if (!mobileMenu.matches || !(event.target instanceof Element)) return;
+        const toggle = event.target.closest('.layout-menu-toggle');
+        if (toggle) {
+            event.preventDefault();
+            setMobileMenu(!document.documentElement.classList.contains('layout-menu-expanded'));
+        } else if (event.target.closest('#layout-menu a.menu-link[href]')) {
+            setMobileMenu(false);
+        }
+    });
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && mobileMenu.matches &&
+            document.documentElement.classList.contains('layout-menu-expanded')) {
+            setMobileMenu(false);
+            document.querySelector('#layout-navbar [aria-controls="layout-menu"]')?.focus();
+        }
+    });
+    mobileMenu.addEventListener('change', () => setMobileMenu(false));
+
    
     // Initialize menu
     //-----------------
@@ -21,15 +48,6 @@ let menu, animate;
         // Change parameter to true if you want scroll animation
         window.Helpers.scrollToActive((animate = false));
         window.Helpers.mainMenu = menu;
-    });
-
-    // Initialize menu togglers and bind click on each
-    let menuToggler = document.querySelectorAll('.layout-menu-toggle');
-    menuToggler.forEach(item => {
-        item.addEventListener('click', event => {
-            event.preventDefault();
-            window.Helpers.toggleCollapsed();
-        });
     });
 
     // Display menu toggle (layout-menu-toggle) on hover with delay

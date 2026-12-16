@@ -7,10 +7,16 @@
     public RenderFragment<DeviceCardState> ChildContent { get; set; } = default!;
 
     public bool Expanded { get; private set; }
+    public bool Loading { get; private set; }
 
-    public void Toggle()
+    public async Task ToggleAsync(Func<Task> load)
     {
+        if (Loading) return;
         Expanded = !Expanded;
+        if (!Expanded) { StateHasChanged(); return; }
+        Loading = true;
         StateHasChanged();
+        try { await load(); }
+        finally { Loading = false; StateHasChanged(); }
     }
 }

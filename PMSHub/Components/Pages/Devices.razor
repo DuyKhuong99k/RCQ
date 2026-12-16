@@ -44,7 +44,10 @@
 @*     <!-- Content --> *@
 
 @*     <div class="container-xxl flex-grow-1 container-p-y"> *@
-<h1>Danh Sách Máy Cân</h1>
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+    <h1 class="mb-0">Danh Sách Máy Cân</h1>
+    <ScaleRegistry OnSaved="ReloadCatalogAsync" />
+</div>
 <a href="NhapBaoCaoCan" class="btn btn-outline-primary">Nạp báo cáo cân / Đồng bộ theo ngày</a>
 <PMSHub.Components.Shared.AttendanceModePanel />
 @if (DeviceViewService.XiNghiep != null)
@@ -529,8 +532,8 @@ else
                                     <td colspan="2">
                                         <SfNumericTextBox ValidateDecimalOnType="true" style="width: 100%" Step="0.01M"
                                                           ShowSpinButton="false" TValue="decimal?"
-                                                          @bind-Value="@mayCan.TrongLuongTare"
-                                                          Readonly="false"></SfNumericTextBox>
+                                                          Value="@mayCan.TrongLuongTare"
+                                                          Readonly="true"></SfNumericTextBox>
 
 
                                     </td>
@@ -557,16 +560,15 @@ else
                                     </td>
                                 </tr>
                             </table>
+                            @if (!string.IsNullOrWhiteSpace(mayCan.ThongBao))
+                            {
+                                <p role="status" class="small mt-2 mb-2 text-break"
+                                   style="background-color: @(mayCan.ColorString ?? "transparent")">@mayCan.ThongBao</p>
+                            }
                             @if (cardState.Expanded)
                             {
                                 <div>
                                     <table>
-                                        <tr>
-                                            <td colspan="2"
-                                                style="background-color: @(string.IsNullOrEmpty(mayCan.ColorString) ? "transparent" : mayCan.ColorString)">
-                                                <SfTextBox Value="@mayCan.ThongBao"></SfTextBox>
-                                            </td>
-                                        </tr>
                                         <tr>
                                             <td>
                                                 <span class="text">Trọng Lượng: </span>
@@ -862,7 +864,8 @@ else
                             <CardFooterContent>
                                 <button type="button" style="margin-top: 10px; width: 100px;"
                                         class="e-control e-btn e-lib e-info"
-                                        @onclick="cardState.Toggle" @onclick:stopPropagation="true">@(cardState.Expanded ? collapse : expand)</button>
+                                        disabled="@cardState.Loading" @onclick="() => cardState.ToggleAsync(() => LoadRecentHqAsync(mayCan))"
+                                        @onclick:stopPropagation="true">@(cardState.Loading ? "Đang tải…" : cardState.Expanded ? collapse : expand)</button>
                             </CardFooterContent>
                         </CardFooter>
                     </SfCard>
@@ -882,12 +885,12 @@ else
         </Header>
         <Content>
             <SfNumericTextBox ValidateDecimalOnType="true" Step="0.01M" style="width: 100%" ShowSpinButton="true"
-                              TValue="decimal?" @bind-Value="@item.TrongLuongTare" Readonly="false"></SfNumericTextBox>
+                              TValue="decimal?" @bind-Value="_tareValue" Readonly="false"></SfNumericTextBox>
         </Content>
     </DialogTemplates>
     <DialogButtons>
         <DialogButton Content="Xác Nhận" IsPrimary="true"
-                      OnClick="() => MayCanService.CommandTare(item.Id, item.TrongLuongTare)"/>
+                      OnClick="ConfirmTareAsync"/>
     </DialogButtons>
 </SfDialog>
 <SfDialog Width="400px" IsModal="true" CloseOnEscape="true" ShowCloseIcon="true"
@@ -1468,21 +1471,27 @@ else
     </DialogButtons>
 
 </SfDialog>
-<SfDialog Width="400px" IsModal="true" CloseOnEscape="true" ShowCloseIcon="true" @bind-Visible="@IsVisibleSelectedDate">
+<SfDialog Width="min(400px, 94vw)" IsModal="true" CloseOnEscape="true" ShowCloseIcon="true" @bind-Visible="@IsVisibleSelectedDate">
     <DialogEvents OnOverlayModalClick="@OverlayClick"></DialogEvents>
     <DialogTemplates>
         <Header>
-            <div>@SelectedItems.FirstOrDefault()?.SubTitle</div>
+            <div>Đồng bộ phiếu cân</div>
         </Header>
         <Content>
-            <SfDatePicker TValue="DateTime?" @bind-Value="@DateValue" Placeholder="Chọn Ngày"></SfDatePicker>
+            @if (IsVisibleSelectedDate && _reportSyncMachine != null)
+            {
+                <ScaleReportImport EmbeddedScale="@_reportSyncMachine" EmbeddedDay="@_reportSyncDay"
+                                   OnEmbeddedSyncCompleted="ShowScaleSyncCompleted"
+                                   OnEmbeddedBack="ChooseAnotherScaleSyncDay" />
+            }
+            else
+            {
+                <SfDatePicker TValue="DateTime?" @bind-Value="@DateValue" Format="dd/MM/yyyy" Placeholder="dd/MM/yyyy"></SfDatePicker>
+                <button type="button" class="btn btn-primary mt-3 w-100"
+                        @onclick="() => PhieuCanSync(SelectedItems.FirstOrDefault()?.Id)">Kiểm tra và đồng bộ</button>
+            }
         </Content>
     </DialogTemplates>
-    <DialogButtons>
-        <DialogButton Content="Lấy Số Lượng Sync" IsPrimary="true"
-                      OnClick="() => GetPhieuCanCountStatus0(SelectedItems.FirstOrDefault()?.Id)"/>
-        <DialogButton Content="Sync" IsPrimary="true" OnClick="() => PhieuCanSync(SelectedItems.FirstOrDefault()?.Id)"/>
-    </DialogButtons>
 </SfDialog>
 <SfDialog Width="400px" IsModal="true" CloseOnEscape="true" ShowCloseIcon="true" @bind-Visible="@IsVisibleChamCongDate">
     <DialogEvents OnOverlayModalClick="@OverlayClick"></DialogEvents>
@@ -1538,7 +1547,7 @@ else
         </Header>
         <Content>
             <SfButton style="margin: 2px; width: 160px;" CssClass="e-primary"
-                      @onclick="() => ExecuteAction(() => Load())">Máy Cân
+                      disabled="@_catalogReloading" @onclick="ReloadCatalogAsync">Máy Cân
             </SfButton>
             <SfButton style="margin: 2px; width: 160px;" CssClass="e-primary"
                       @onclick="() => ExecuteAction(() => LoadCoi())">Cối
@@ -1656,11 +1665,20 @@ else
         <Content>
             <div style="align-items: center; display: flex; margin: 2px;">
                 <div style="margin: 2px; width: 120px;">
-                    <span class="text">@SelectedItems.FirstOrDefault()?.IPAddr</span>
+                    <span class="text">@(SelectedDeviceWebUri?.Authority ?? "Chưa có IP cân")</span>
                 </div>
-                <SfButton style="margin: 2px; width: 120px;" CssClass="e-primary"
-                          @onmousedown="() => OpenIp(SelectedItems.FirstOrDefault()?.IPAddr)">&#10147;
-                </SfButton>
+                @if (SelectedDeviceWebUri is { } webUri)
+                {
+                    <a class="e-control e-btn e-primary" style="margin: 2px; width: 120px;"
+                       href="@webUri.AbsoluteUri" target="_blank" rel="noopener noreferrer" data-enhance-nav="false"
+                       aria-label="Mở web cân" title="Mở web cân">&#10147;</a>
+                }
+                else
+                {
+                    <SfButton style="margin: 2px; min-width: 120px;" CssClass="e-primary"
+                              Disabled="@_loadingScaleIp" @onclick="RequestScaleIpAsync"
+                              aria-label="Lấy IP cân">@(_loadingScaleIp ? "Đang lấy IP…" : "Bấm để lấy IP")</SfButton>
+                }
             </div>
             <SfButton style="margin: 2px; width: 120px;" CssClass="e-primary"
                       @onmousedown="() => ZeroAsync(SelectedItems.FirstOrDefault()?.Id)"
@@ -1732,10 +1750,15 @@ else
 
 @code {
     private bool IsVisibleSelectedDate { get; set; }
+    private string? _reportSyncMachine;
+    private DateOnly _reportSyncDay;
     private bool IsVisibleChamCongDate { get; set; }
     private bool IsVisibleReSyncPhieuCanDate { get; set; }
     private bool IsVisibleReSyncChamCongDate { get; set; }
     private bool IsVisibleTare { get; set; }
+    private string? _tareMachineId;
+    private decimal? _tareValue;
+    private bool _sendingTare;
     private bool IsVisibleThamSoTangTrong { get; set; }
     private bool IsVisibleLo { get; set; }
     private bool IsVisibleThanhPhamFillet { get; set; }
@@ -1766,7 +1789,7 @@ else
     private List<VmLogGhiNhanLoiCan> ListNhatKyCanLoi = new();
     private MayCan item = new();
     private readonly string expand = "Chi Tiết";
-    private readonly string collapse = "Thu Giọn";
+    private readonly string collapse = "Thu gọn";
     decimal trongLuongTare = 0;
     private int userId = -1;
     public DateTime? DateValue { get; set; } = DateTime.Now;
@@ -1786,10 +1809,37 @@ else
     private XiNghiep SelectedXiNghiep { get; set; }
 
 
-    private void Load()
+    private bool _catalogReloading;
+
+    private async Task ReloadCatalogAsync()
     {
-        MayCanService.Load();
-        DeviceViewService.Load(userId);
+        if (_catalogReloading || !LoginService.IsUserAuthenticated()) return;
+        _catalogReloading = true;
+        try
+        {
+            await MayCanService.ReloadCatalogAsync();
+            DeviceViewService.Load(userId);
+            ToastService.ShowToast("Đã tải lại danh sách máy cân", ToastType.Success);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine(ex);
+            ToastService.ShowToast("Không tải được danh sách máy cân.", ToastType.Error);
+        }
+        finally { _catalogReloading = false; }
+    }
+
+    private async Task LoadRecentHqAsync(MayCan machine)
+    {
+        var workshop = SessionService.Get("XuongId");
+        if (!LoginService.IsUserAuthenticated() || machine.WKv != AppKV.Hq || string.IsNullOrWhiteSpace(workshop) ||
+            !DeviceViewService.Items.Any(x => x.Id == machine.Id)) return;
+        try { await MayCanService.LoadRecentHqAsync(machine, workshop); }
+        catch (Exception ex)
+        {
+            Console.WriteLine(ex);
+            ToastService.ShowToast("Không tải được phiếu gần đây của cân " + machine.Id, ToastType.Error);
+        }
     }
 
     private void LoadCoi()
@@ -1948,6 +1998,8 @@ else
     private void OpenDialogTare(MayCan mayCan)
     {
         item = mayCan;
+        _tareMachineId = mayCan.Id;
+        _tareValue = mayCan.TrongLuongTare;
         IsVisibleTare = true;
     }
 
@@ -1974,8 +2026,22 @@ else
 
     private void OpenDialogSelectedDate()
     {
+        IsHieuChinh = false;
+        _reportSyncMachine = null;
         IsVisibleSelectedDate = true;
     }
+
+    private void ShowScaleSyncCompleted(string message)
+    {
+        if (_reportSyncMachine is { } id && MayCanService.Find(id) is { } machine)
+        {
+            machine.ThongBao = message;
+            machine.ErrorString = null;
+            MayCanService.NotifyItemChanged(machine);
+        }
+    }
+
+    private void ChooseAnotherScaleSyncDay() => _reportSyncMachine = null;
 
     private void OpenDialogChamCongDate()
     {
@@ -2554,34 +2620,35 @@ else
         IsVisibleDoiKhuVuc = false;
     }
 
-    private async Task TareAsync(string? id)
-    {
-        // var data = new
-        // {
-        //     CMD = "TARE",
-        //     Path="btnptare"
-        // };
+    private Task TareAsync(string? id) => SendTareAsync(id, MayCanService.CommandBtnpTare);
 
+    private async Task ConfirmTareAsync()
+    {
+        var value = _tareValue;
+        if (await SendTareAsync(_tareMachineId, id => MayCanService.CommandTare(id, value)))
+            IsVisibleTare = false;
+    }
+
+    private async Task<bool> SendTareAsync(string? id, Func<string, Task<bool>> send)
+    {
+        if (_sendingTare) return false;
+        _sendingTare = true;
         try
         {
-            // var _url = $"http:{url}/api/w/posts";
-            // var requestMessage = new HttpRequestMessage(HttpMethod.Post, _url)
-            // {
-            //     Content = new StringContent(JsonSerializer.Serialize(data), Encoding.UTF8, "application/json")
-            // };
-
-            // var response = await Http.SendAsync(requestMessage);
-            // if (!response.IsSuccessStatusCode)
-            // {
-            //     throw new Exception(response.ReasonPhrase);
-            // }
-            await MayCanService.CommandBtnpTare(id ?? "");
+            if (string.IsNullOrWhiteSpace(id) || !await send(id))
+            {
+                ToastService.ShowToast("Không gửi được Tare: cân chưa kết nối.", ToastType.Warning);
+                return false;
+            }
+            ToastService.ShowToast($"Đã gửi lệnh Tare đến cân {id}. Chưa xác nhận cân đã tare; kiểm tra màn hình cân.", ToastType.Warning);
+            return true;
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            // Console.WriteLine("Lỗi khi gọi API Tare: " + ex.Message);
-            ToastService.ShowToast("Lỗi khi gọi API Tare: " + ex.Message, ToastType.Error);
+            ToastService.ShowToast("Lỗi khi gửi Tare. Chưa xác nhận cân đã tare.", ToastType.Error);
+            return false;
         }
+        finally { _sendingTare = false; }
     }
 
     private async Task ZeroAsync(string? id)
@@ -2854,6 +2921,17 @@ else
 
     private async Task PhieuCanSync(string? id)
     {
+        if (!string.IsNullOrWhiteSpace(id) && MayCanService.Find(id)?.WKv == AppKV.Hq)
+        {
+            if (DateValue is not { } date)
+            {
+                ToastService.ShowToast("Chọn ngày báo cáo trước khi đồng bộ.", ToastType.Warning);
+                return;
+            }
+            _reportSyncDay = DateOnly.FromDateTime(date);
+            _reportSyncMachine = id;
+            return;
+        }
         // var data = new
         // {
         //     Ngay = DateValue?.ToString("yyyMMdd") ?? DateTime.Now.ToString("yyyMMdd"),
@@ -3006,21 +3084,31 @@ else
         }
     }
 
-    private async Task OpenIp(string? ip)
+    private bool _loadingScaleIp;
+    private Uri? SelectedDeviceWebUri => SelectedItems.FirstOrDefault() is { } selected
+        ? Services.DeviceSettingsAddress.TryGetWebUri(MayCanService.Find(selected.Id)?.IPAddr) : null;
+
+    private async Task RequestScaleIpAsync()
     {
+        var id = SelectedItems.FirstOrDefault()?.Id;
+        if (_loadingScaleIp || string.IsNullOrWhiteSpace(id)) return;
+        _loadingScaleIp = true;
         try
         {
-            if (!string.IsNullOrEmpty(ip))
-            {
-                var url = $"http://{ip}";
-                await jsRuntime.InvokeVoidAsync("open", url, "_blank");
-            }
+            var address = await Services.DeviceSettingsAddress.GetOrRequestAsync(
+                MayCanService, id, value => Services.DeviceSettingsAddress.TryGetWebUri(value) != null);
+            if (SelectedItems.FirstOrDefault()?.Id != id) return;
+            if (address == null)
+                ToastService.ShowToast("Không kết nối được cân. Cân chưa trả IP cho Hub.", ToastType.Warning);
+            else
+                ToastService.ShowToast("Đã nhận IP. Bấm mũi tên để mở web cân.", ToastType.Success);
         }
         catch (Exception e)
         {
             Console.WriteLine(e);
-            ToastService.ShowToast($"Lỗi khi mở trang {ip}", ToastType.Error);
+            ToastService.ShowToast("Không kết nối được cân. Không gửi được yêu cầu lấy IP.", ToastType.Error);
         }
+        finally { _loadingScaleIp = false; }
     }
 
 

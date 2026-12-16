@@ -14,15 +14,17 @@ public partial class CommitService
         {
             var machine = mayCansService.Find(client.Id);
             if (machine == null) return;
-            foreach (var item in saved)
+            var visible = saved.Where(item => string.Equals(item.MaXuong, machine.MaXuong, StringComparison.OrdinalIgnoreCase)).ToArray();
+            var knownIds = machine.Items.OfType<HQ_PhieuCan>().Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (var item in visible)
             {
-                if (!machine.Items.OfType<HQ_PhieuCan>().Any(current => current.Id == item.Id))
+                if (knownIds.Add(item.Id))
                     mayCansService.AddItem(machine, item);
             }
             var today = ScaleWorkshopHistory.BusinessNow().Date;
-            if (saved.Any(item => item.NgayGio.Date == today))
+            if (visible.Any(item => item.NgayGio.Date == today))
             {
-                var totals = mainService.VmPhieuCanHq.GetOnlineTotals(today, machine.Id, machine.MaNhanVien);
+                var totals = mainService.VmPhieuCanHq.GetOnlineTotals(today, machine.Id, machine.MaNhanVien, machine.MaXuong);
                 machine.TongSoRo = totals.MachineCount;
                 machine.TongTrongLuong = totals.MachineWeight;
             }

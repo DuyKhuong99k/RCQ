@@ -3261,17 +3261,18 @@ order by
             public decimal EmployeeWeight { get; set; }
         }
 
-        public OnlineTotals GetOnlineTotals(DateTime day, string machineId, string? employeeId)
+        public OnlineTotals GetOnlineTotals(DateTime day, string machineId, string? employeeId, string? workshop = null)
         {
-            const string sql = @"
+            var sql = @"
                 SELECT COUNT(*) AS MachineCount,
                     COALESCE(SUM(TrongLuong), 0) AS MachineWeight,
                     COALESCE(SUM(CASE WHEN MaNhanVien = @employeeId THEN 1 ELSE 0 END), 0) AS EmployeeCount,
                     COALESCE(SUM(CASE WHEN MaNhanVien = @employeeId THEN TrongLuong ELSE 0 END), 0) AS EmployeeWeight
                 FROM dbo.HQ_PhieuCan WITH (NOLOCK)
-                WHERE Ngay = @day AND MayCan = @machineId AND TrongLuong > 0;";
+                WHERE Ngay = @day AND MayCan = @machineId AND TrongLuong > 0";
+            if (workshop != null) sql += " AND MaXuong = @workshop";
             using var connection = new SqlConnection(connectionString);
-            return connection.QuerySingle<OnlineTotals>(sql, new { day = day.Date, machineId, employeeId });
+            return connection.QuerySingle<OnlineTotals>(sql, new { day = day.Date, machineId, employeeId, workshop });
         }
 
         public int Insert<T>(T item)

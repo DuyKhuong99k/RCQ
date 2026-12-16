@@ -87,16 +87,17 @@ public static class HqWeightBackupProcessor
         return null;
     }
 
-    public sealed record HistoricalMetadata(string? MaLoaiNguyenLieu,string? MaXuong);
-    public static void ResolveHistoricalMetadata(HQ_PhieuCan item,IReadOnlyList<HistoricalMetadata> references)
+    // Never borrow metadata from another ticket, even if its lot and product match.
+    public static void ResolveMissingMaterial(HQ_PhieuCan item, HQ_PhieuCan? saved)
     {
-        if(references.Count!=1 || string.IsNullOrWhiteSpace(references[0].MaLoaiNguyenLieu)
-            || string.IsNullOrWhiteSpace(references[0].MaXuong))
-            throw new ArgumentException($"Phiếu {item.Id} thiếu mã nguyên liệu/xưởng và không có lịch sử khớp duy nhất. Firmware cần gửi đủ mã.");
-        if(!string.IsNullOrEmpty(item.MaLoaiNguyenLieu) && !CodeEquals(item.MaLoaiNguyenLieu,references[0].MaLoaiNguyenLieu)
-            || !string.IsNullOrEmpty(item.MaXuong) && !CodeEquals(item.MaXuong,references[0].MaXuong))
-            throw new ArgumentException($"Phiếu {item.Id}: mã nguyên liệu/xưởng khác lịch sử. Không tự suy đoán.");
-        item.MaLoaiNguyenLieu=references[0].MaLoaiNguyenLieu!; item.MaXuong=references[0].MaXuong!;
+        if (!string.IsNullOrWhiteSpace(item.MaLoaiNguyenLieu)) return;
+        if (saved == null || saved.Id != item.Id || saved.MayCan != item.MayCan ||
+            saved.Ngay != item.Ngay || saved.NgayGio != item.NgayGio || saved.Status != 1 ||
+            string.IsNullOrWhiteSpace(saved.MaXuong) ||
+            (!string.IsNullOrWhiteSpace(item.MaXuong) && !CodeEquals(saved.MaXuong, item.MaXuong)) ||
+            string.IsNullOrWhiteSpace(saved.MaLoaiNguyenLieu))
+            throw new ArgumentException($"Phiếu {item.Id} thiếu mã nguyên liệu và không có phiếu SQL cùng Id hợp lệ để đối chiếu. Không thay dữ liệu SQL.");
+        item.MaLoaiNguyenLieu = saved.MaLoaiNguyenLieu;
     }
 
     public static Tuple<bool,string> Process(IReadOnlyList<DataCoummunication> records, ClientInfo client,
@@ -140,13 +141,13 @@ public static class HqWeightBackupProcessor
                 .Where(x => empCodes.Contains(x.MaNhanVien))
                 .ToDictionary(x => x.MaNhanVien, StringComparer.Ordinal);
 
+            var maxTime = items.Max(x => x.NgayGio);
             var workshopHistory = db.LichSuXuongMayCans.AsNoTracking()
-                .Where(x => x.MayCan == client.Id)
+                .Where(x => x.MayCan == client.Id && x.TuThoiGian <= maxTime)
                 .OrderByDescending(x => x.TuThoiGian)
                 .ToList();
 
             var minTime = items.Min(x => x.NgayGio).AddHours(-maxHours);
-            var maxTime = items.Max(x => x.NgayGio);
             var preloadedScans = attendanceEnabled ? db.CheckInOuts.AsNoTracking()
                 .Where(x => cardCodes.Contains(x.MaChamCong)
                     && (x.TrangThai == "Vào" || x.TrangThai == "Ra")
@@ -155,7 +156,12 @@ public static class HqWeightBackupProcessor
                 .ToList() : new List<CheckInOut>();
 
             foreach(var item in items) {
-                if(savedMap.TryGetValue(item.Id, out var saved)) {
+                var historicalWorkshop = ScaleWorkshopHistory.ResolveDescending(workshopHistory, item.NgayGio);
+                if (!string.IsNullOrWhiteSpace(historicalWorkshop))
+                    item.MaXuong = historicalWorkshop;
+                savedMap.TryGetValue(item.Id, out var saved);
+                ResolveMissingMaterial(item, saved);
+                if(saved != null) {
                     if(!MatchesExisting(saved,item)) throw new ArgumentException($"Id {item.Id} đã có dữ liệu khác. Không ghi đè.");
                     acknowledgedItems.Add(saved); existing++; continue;
                 }
@@ -167,20 +173,7 @@ public static class HqWeightBackupProcessor
                 if(!ScaleProductionAttendancePolicy.IsProductionCard(employee))
                     throw new ArgumentException($"Thẻ {item.TheIdNhanVien} không thuộc nhân viên hoặc nhóm sản xuất hợp lệ.");
                 item.MaNhanVien=card.MaNhanVien;
-                var historicalWorkshop = ScaleWorkshopHistory.Resolve(workshopHistory, item.MayCan, item.NgayGio);
-                if (!string.IsNullOrWhiteSpace(historicalWorkshop)) {
-                    if (!string.IsNullOrEmpty(item.MaXuong) && !CodeEquals(item.MaXuong,historicalWorkshop))
-                        throw new ArgumentException($"Phiếu {item.Id}: xưởng gửi lên khác lịch sử chuyển cân. Cần đối chiếu.");
-                    item.MaXuong = historicalWorkshop;
-                }
-                // Missing legacy fields may only come from one unambiguous matching historical tuple.
-                if(string.IsNullOrEmpty(item.MaLoaiNguyenLieu) || string.IsNullOrEmpty(item.MaXuong)) {
-                    var references=db.HqPhieuCans.AsNoTracking().Where(x=>x.MayCan==item.MayCan && x.Ngay==item.Ngay
-                        && x.MaLo==item.MaLo && x.MaSize==item.MaSize && x.MaThanhPham==item.MaThanhPham && x.Status==1
-                        && (item.MaXuong=="" || x.MaXuong==item.MaXuong))
-                        .Select(x=>new {x.MaLoaiNguyenLieu,x.MaXuong}).Distinct().ToList();
-                    ResolveHistoricalMetadata(item,references.Select(x=>new HistoricalMetadata(x.MaLoaiNguyenLieu,x.MaXuong)).ToArray());
-                }
+                item.MaXuong = ScaleWorkshopHistory.RequireBackupWorkshop(historicalWorkshop, item.Id);
                 if(attendanceEnabled && RequiresLegacyAttendance(employee)) {
                     var scan = preloadedScans
                         .Where(x => x.MaChamCong == item.TheIdNhanVien && x.ThoiGian <= item.NgayGio)

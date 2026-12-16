@@ -19,7 +19,8 @@ Script có thể chạy lại; không reset mốc đã có, không UPDATE/xóa p
 - Offline POST tra lịch sử bằng **thời gian phát sinh**, không thời điểm đồng bộ. Không yêu cầu đổi firmware.
 - Web thêm/sửa ca dùng cùng lịch sử. Chỉ sửa thẻ/ghi chú mà không thay máy/giờ thì giữ nguyên snapshot; đổi máy/giờ phải tra lại.
 - Báo cáo ưu tiên snapshot; chỉ khi snapshot trống mới tra lịch sử. Không fallback về MayCan.MaXuong hiện tại.
-- Phiếu cân HQ mới dùng lịch sử tại giờ cân; backup có mã xưởng trái mốc lịch sử sẽ yêu cầu đối chiếu, không ghi đè. Backup thiếu thông tin mà không có căn cứ duy nhất vẫn bị từ chối như trước.
+- Phiếu cân HQ mới dùng lịch sử tại giờ cân. Backup HTTP/WSS dùng mốc tại thời điểm phát sinh làm nguồn chính, kể cả khi firmware gửi kèm xưởng hiện tại. Thiếu mốc thì không lưu phiếu mới. Nếu phiếu SQL đã lưu khác xưởng lịch sử, gửi lại sẽ báo xung đột và không ghi đè.
+- Nạp CSV/đồng bộ báo cáo thủ công cũng yêu cầu đủ lịch sử. Nếu báo cáo có phiếu thuộc xưởng khác xưởng đăng nhập thì từ chối thay thế cả ngày; dùng luồng backup tự động của cân cho các phiếu thuộc xưởng lịch sử.
 
 ## Dữ liệu trước triển khai và giới hạn
 

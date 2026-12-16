@@ -29,9 +29,7 @@ public static class ScaleReportCsv
         var header = reader.ReadFields() ?? throw new ArgumentException("File CSV rỗng.");
         if (header.Select(name => name.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Count() != header.Length) throw new ArgumentException("CSV trùng tên cột.");
         var fields = header.Select((name, i) => (name: name.Trim(), i)).ToDictionary(x => x.name, x => x.i, StringComparer.Ordinal);
-        if (!fields.ContainsKey("Nguyên Liệu"))
-            throw new ArgumentException("CSV thiếu cột Nguyên Liệu. Hãy xuất lại báo cáo chi tiết trên cân đã cập nhật.");
-        if (RequiredColumns.Any(x => !fields.ContainsKey(x))) throw new ArgumentException("Chọn CSV từ Báo cáo → Chi tiết → Xuất báo cáo trên cân. Không dùng file tổng hợp hoặc file Excel.");
+        if (RequiredColumns.Any(x => x != "Nguyên Liệu" && !fields.ContainsKey(x))) throw new ArgumentException("Chọn CSV từ Báo cáo → Chi tiết → Xuất báo cáo trên cân. Không dùng file tổng hợp hoặc file Excel.");
         var rows = new List<Row>();
         var ids = new HashSet<string>(StringComparer.Ordinal);
         string? machine = null;
@@ -65,9 +63,7 @@ public static class ScaleReportCsv
                     CultureInfo.InvariantCulture, out var number)) throw new ArgumentException($"Dòng {rows.Count + 2}: sai {key}.");
                 return number;
             }
-            var material = Value("Nguyên Liệu");
-            if (string.IsNullOrWhiteSpace(material))
-                throw new ArgumentException($"Dòng {rows.Count + 2}: phiếu {id} thiếu nguyên liệu.");
+            var material = fields.ContainsKey("Nguyên Liệu") ? Value("Nguyên Liệu") : "";
             rows.Add(new(id, time, Value("Lô"), Value("Mã Nhân Viên"), material, Value("Thành Phẩm"), Value("Size"),
                 Number("Trọng Lượng"), Number("Trọng Lượng Tare"), Value("Mã Thẻ")));
             if (rows.Count > 200_000) throw new ArgumentException("File vượt quá 200.000 phiếu.");
@@ -81,7 +77,7 @@ public static class ScaleReportCsv
         var codes = catalog.ToLookup(x => x.Id, StringComparer.Ordinal);
         var names = catalog.ToLookup(x => x.Name.Trim(), StringComparer.OrdinalIgnoreCase);
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var material in file.Rows.Select(x => x.Material).Distinct(StringComparer.Ordinal))
+        foreach (var material in file.Rows.Select(x => x.Material).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal))
         {
             var matches = codes[material].Concat(names[material]).Select(x => x.Id).Distinct(StringComparer.Ordinal).ToArray();
             if (matches.Length == 0)
@@ -105,7 +101,7 @@ public static class ScaleReportCsv
             ["NgayGio"] = row.Time.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture), ["STT"] = "0",
             ["MaLo"] = row.Lot, ["MaNhanVien"] = row.Employee, ["TheId"] = row.Card,
             ["MaThanhPham"] = Code(products, row.Product, "thành phẩm"), ["MaSize"] = Code(sizes, row.Size, "size"),
-            ["MaLoaiNguyenLieu"] = Code(materials, row.Material, "nguyên liệu trong CSV"),
+            ["MaLoaiNguyenLieu"] = string.IsNullOrWhiteSpace(row.Material) ? "" : Code(materials, row.Material, "nguyên liệu trong CSV"),
             ["TrongLuongNhan"] = row.Net.ToString(CultureInfo.InvariantCulture),
             ["TrongLuongTare"] = row.Tare.ToString(CultureInfo.InvariantCulture),
             ["ChiSanLuong"] = "1", ["MaNhanVienPhucVu"] = "", ["MaNhanVienBanKiem"] = ""

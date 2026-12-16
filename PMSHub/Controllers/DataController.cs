@@ -414,9 +414,13 @@ public class DataController(IMayCansService mayCansService, IMainService mainSer
             // UI failure after COMMIT must not turn a stored ticket into HTTP 400.
             try
             {
-                if (saved.Inserted && !silent) mayCansService.AddItem(machine, saved.Item);
-                machine.TrongLuong = saved.Item.TrongLuong;
-                machine.TheView = saved.Item.TheIdNhanVien;
+                if (string.Equals(saved.Item.MaXuong, machine.MaXuong, StringComparison.OrdinalIgnoreCase))
+                {
+                    machine.TrongLuong = saved.Item.TrongLuong;
+                    machine.TheView = saved.Item.TheIdNhanVien;
+                    machine.IsStated = true; // Restore the existing weight-cell highlight after SQL COMMIT.
+                    if (saved.Inserted && !silent) mayCansService.AddItem(machine, saved.Item);
+                }
                 machine.ThongBao = "Đã Hoàn Thành - " + saved.Item.NgayGio.ToString("yyyyMMddHHmmss");
                 mayCansService.NotifyItemChanged(machine);
             }

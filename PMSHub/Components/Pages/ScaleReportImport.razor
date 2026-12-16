@@ -1,6 +1,7 @@
 @page "/NhapBaoCaoCan"
 @inherits AuthenticatedComponent
 @rendermode InteractiveServer
+@implements IDisposable
 @using Microsoft.EntityFrameworkCore
 @using Models.Repos
 @using Models.Repos.Models
@@ -15,15 +16,31 @@
 @inject IJSRuntime Js
 @inject ILogger<ScaleReportImport> Logger
 
-<PageTitle>Nạp báo cáo cân — PMSHub</PageTitle>
-<h3>Nạp báo cáo cân</h3>
+@if (!Embedded)
+{
+    <PageTitle>Nạp báo cáo cân — PMSHub</PageTitle>
+    <h3>Nạp báo cáo cân</h3>
+}
 @if (_ready)
 {
         <section class="mb-4" aria-label="Đồng bộ báo cáo từ cân">
-            <h4>Đồng bộ báo cáo theo ngày</h4>
+            @if (!Embedded)
+            {
+                <h4>Đồng bộ báo cáo theo ngày</h4>
+            }
+            @if (Embedded)
+            {
+                <p>Cân <strong>@_syncMachine</strong> — @_syncDay.ToString("dd/MM/yyyy")</p>
+            }
+            @if (!string.IsNullOrEmpty(_message))
+            {
+                <p role="status" class="alert @(_failed ? "alert-danger" : "alert-success")">@_message</p>
+            }
             <fieldset disabled="@_busy">
+                @if (!Embedded)
+                {
                 <label for="report-scale">Cân HQ</label>
-                <select id="report-scale" class="form-select" @bind="_syncMachine">
+                <select id="report-scale" class="form-select" @bind="_syncMachine" @bind:after="ResetDownloadedReport">
                     <option value="">Chọn cân</option>
                     @foreach (var scale in Devices.Items.Where(x => x.WKv == Vars.AppKV.Hq))
                     {
@@ -31,10 +48,33 @@
                     }
                 </select>
                 <label for="report-day">Ngày báo cáo</label>
-                <input id="report-day" type="date" class="form-control" @bind="_syncDay" />
-                <button type="button" class="btn btn-outline-primary mt-2" @onclick="SyncDay">Tải và đồng bộ từ cân</button>
+                <input id="report-day" type="date" class="form-control" @bind="_syncDay" @bind:after="ResetDownloadedReport" />
+                }
+                @if (_syncNeedsMaterial)
+                {
+                    <label for="report-material" class="mt-2">Nguyên liệu cho phiếu không có tham chiếu SQL</label>
+                    <select id="report-material" class="form-select" @bind="_syncMaterial">
+                        <option value="">Chọn nguyên liệu</option>
+                        @foreach (var material in _syncMaterials)
+                        {
+                            <option value="@material.Id">@material.Id — @material.Name</option>
+                        }
+                    </select>
+                }
+                @if (!_embeddedSyncComplete)
+                {
+                    <button type="button" class="btn btn-outline-primary mt-2" disabled="@_busy" @onclick="SyncDay">
+                        @(_busy ? "Đang xử lý…" : Embedded ? "Kiểm tra lại" : "Tải và đồng bộ từ cân")
+                    </button>
+                }
+                @if (!Embedded)
+                {
+                    <p class="small mt-2 mb-0">Hub lấy báo cáo theo IP, lưu bản CSV nguồn và chỉ thêm Id còn thiếu. Không gửi lệnh backup từng phiếu.</p>
+                }
             </fieldset>
         </section>
+        @if (!Embedded)
+        {
         <section class="csv-import-panel" aria-label="Nạp file báo cáo CSV">
             <p>Chọn file xuất từ <strong>Báo cáo → Chi tiết → Xuất báo cáo</strong> trên cân. Không cần cân kết nối Hub.</p>
             <p>Hệ thống tự nhận mã cân từ Id và ngày từ nội dung file.</p>
@@ -43,17 +83,13 @@
                 — Mẫu chỉ có tiêu đề các cột bắt buộc, không có phiếu mẫu.
             </p>
             <p class="small">Mỗi file chỉ chứa phiếu của một cân trong một ngày. Giữ nguyên số 0 đầu mã, dùng ngày giờ dạng <code>yyyy-MM-dd HH:mm:ss</code> và dấu chấm cho phần thập phân.</p>
-            @if (!string.IsNullOrEmpty(_message))
-            {
-                <p role="status" class="alert @(_failed ? "alert-danger" : "alert-success")">@_message</p>
-            }
             <fieldset disabled="@_busy">
                 <InputFile OnChange="ReadFile" accept=".csv" class="form-control" />
                 @if (_file != null)
                 {
                     <p class="mt-3"><strong>@_fileName</strong> — cân <strong>@_file.Machine</strong>, ngày @_file.Day.ToString("dd/MM/yyyy"), @_file.Rows.Count phiếu,
                         @_file.Rows.Sum(x => x.Net).ToString("0.###") kg.</p>
-                    <p>Nguyên liệu được lấy từ từng phiếu trong CSV và đối chiếu với danh mục trên server. Kiểm tra mã thành phẩm và size trước khi nạp.</p>
+                    <p>Phiếu mới thiếu nguyên liệu sẽ lấy mã từ phiếu SQL gần giờ cân nhất, cùng cân, ngày và xưởng. Nếu không có tham chiếu, Hub yêu cầu chọn nguyên liệu.</p>
                     <table class="table"><thead><tr><th>Tên trong file</th><th>Mã trên server</th></tr></thead><tbody>
                         @foreach (var map in _productMap)
                         {
@@ -74,7 +110,19 @@
                             <tr><td>Nguyên liệu: @material.Key</td><td>@material.Value</td></tr>
                         }
                     </tbody></table>
-                    <p>Chỉ nạp file đầy đủ của ngày này. Khi xác nhận, hệ thống sao lưu rồi thay toàn bộ phiếu SQL của đúng cân/ngày trong file.</p>
+                    @if (_manualRequired)
+                    {
+                        <label for="csv-fallback-material">Nguyên liệu cho các phiếu không có tham chiếu</label>
+                        <select id="csv-fallback-material" class="form-select mb-2" @bind="_manualMaterial" @bind:after="ClearAssignmentCheck">
+                            <option value="">Chọn mã nguyên liệu</option>
+                            @foreach (var material in _materials)
+                            {
+                                <option value="@material.Id">@material.Id — @material.Name</option>
+                            }
+                        </select>
+                        <p class="small">Mã này chỉ áp dụng cho phiếu mới thiếu nguyên liệu và không có phiếu SQL tham chiếu. Nếu các phiếu này có nhiều loại nguyên liệu, hãy bổ sung cột Nguyên Liệu theo từng dòng trước khi nạp.</p>
+                    }
+                    <p>Chỉ thêm Id còn thiếu; không sửa hoặc xóa phiếu SQL đã có.</p>
                     <p class="small">CSV không lưu STT, cờ tính sản lượng và nhân viên phục vụ/bàn kiểm: nạp STT = 0, tính sản lượng = có, các nhân viên phụ để trống.</p>
                 }
             </fieldset>
@@ -83,13 +131,35 @@
                 <button type="button" class="btn btn-primary" disabled="@(_busy || _file == null)" @onclick="Import">@(_busy ? "Đang xử lý…" : "Kiểm tra và nạp")</button>
             </div>
         </section>
+        }
 }
 else
 {
     <p role="status">@(_message.Length == 0 ? "Đang kiểm tra xưởng và quyền truy cập…" : _message)</p>
 }
+@if (Embedded)
+{
+    <button type="button" class="btn btn-outline-secondary w-100" disabled="@_busy" @onclick="OnEmbeddedBack">
+        Chọn ngày khác
+    </button>
+}
 
 @code {
+    [Parameter] public string? EmbeddedScale { get; set; }
+    [Parameter] public DateOnly EmbeddedDay { get; set; }
+    [Parameter] public EventCallback<string> OnEmbeddedSyncCompleted { get; set; }
+    [Parameter] public EventCallback OnEmbeddedBack { get; set; }
+    private bool Embedded => !string.IsNullOrWhiteSpace(EmbeddedScale);
+    private readonly CancellationTokenSource _lifetime = new();
+    private bool _disposed;
+    [SupplyParameterFromQuery(Name = "can")] public string? RequestedScale { get; set; }
+    [SupplyParameterFromQuery(Name = "ngay")] public string? RequestedDay { get; set; }
+    private ScaleReportSync.Report? _downloadedReport;
+    private bool _syncNeedsMaterial;
+    private bool _embeddedSyncComplete;
+    private string _syncMaterial = "";
+    private List<ScaleMaterialOption> _syncMaterials = [];
+    private sealed record ScaleMaterialOption(string Id, string Name);
     private bool _ready, _busy, _failed;
     private string _syncMachine = "";
     private DateOnly _syncDay = DateOnly.FromDateTime(Services.ScaleWorkshopHistory.BusinessNow());
@@ -98,6 +168,9 @@ else
     private List<HQ_ThanhPham> _products = [];
     private List<HQ_Size> _sizes = [];
     private IReadOnlyDictionary<string, string> _materialCodes = new Dictionary<string, string>();
+    private List<(string Id, string Name)> _materials = [];
+    private string _manualMaterial = "";
+    private bool _manualRequired;
     private List<Mapping> _productMap = [], _sizeMap = [];
     private sealed class Mapping(string key, string label, string code = "")
     { public string Key { get; } = key; public string Label { get; } = label; public string Code { get; set; } = code; }
@@ -118,60 +191,155 @@ else
         {
             var workshop = Session.Get("XuongId");
             if (!int.TryParse(Session.Get("UserId"), out var userId)) throw new UnauthorizedAccessException("Phiên đăng nhập không hợp lệ.");
-            await RequireActiveUserAsync();
-            Devices.XiNghiep = Main.VmXiNghiep.Items.FirstOrDefault(x => x.Ma == workshop && x.SuDung == true);
-            if (Devices.XiNghiep == null) throw new UnauthorizedAccessException("Chưa xác định xưởng đăng nhập.");
-            Devices.Load(userId);
+            await RequireActiveUserAsync(_lifetime.Token);
+            if (!Embedded)
+            {
+                Devices.XiNghiep = Main.VmXiNghiep.Items.FirstOrDefault(x => x.Ma == workshop && x.SuDung == true);
+                if (Devices.XiNghiep == null) throw new UnauthorizedAccessException("Chưa xác định xưởng đăng nhập.");
+                Devices.Load(userId);
+            }
+            else
+            {
+                _syncMachine = EmbeddedScale!;
+                _syncDay = EmbeddedDay;
+            }
             _ready = true;
         }
         catch (Exception error) { Error(error); }
+        if (_disposed) return;
         await InvokeAsync(StateHasChanged);
+        if (_ready && Embedded)
+            await SyncDay();
+        else if (_ready && !string.IsNullOrWhiteSpace(RequestedScale) &&
+            DateOnly.TryParseExact(RequestedDay, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var day))
+        {
+            _syncMachine = RequestedScale;
+            _syncDay = day;
+            await SyncDay();
+        }
+        if (!_disposed) await InvokeAsync(StateHasChanged);
     }
 
-    private async Task RequireActiveUserAsync()
+    private async Task RequireActiveUserAsync(CancellationToken cancellation = default)
     {
         await using var db = new dbPMScontext();
         if (!Login.IsUserAuthenticated() || !int.TryParse(Session.Get("UserId"), out var id) ||
-            !await db.NguoiDungs.AnyAsync(x => x.Id == id && x.IsActive == true))
+            !await db.NguoiDungs.AnyAsync(x => x.Id == id && x.IsActive == true, cancellation))
             throw new UnauthorizedAccessException("Vui lòng đăng nhập bằng tài khoản đang hoạt động để nạp hoặc đồng bộ báo cáo cân.");
     }
 
     private async Task SyncDay()
     {
-        if (_busy) return;
+        if (_busy || _disposed || _embeddedSyncComplete) return;
+        var cancellation = _lifetime.Token;
         _busy = true; _message = "";
         try
         {
-            await RequireActiveUserAsync();
+            if (Embedded) await InvokeAsync(StateHasChanged);
+            await RequireActiveUserAsync(cancellation);
             var machine = Machines.Find(_syncMachine);
             var workshop = Session.Get("XuongId");
             if (machine == null || machine.WKv != Vars.AppKV.Hq || string.IsNullOrWhiteSpace(workshop) ||
                 machine.MaXuong != workshop || !Devices.Items.Any(x => x.Id == machine.Id))
                 throw new UnauthorizedAccessException("Chọn cân HQ thuộc xưởng đang đăng nhập.");
-            var address = machine.IPAddr ?? "";
             var day = _syncDay;
-            var report = await Sync.DownloadAsync(machine.Id, address, day);
-            if (report.Rows.Count == 0) throw new ArgumentException("Báo cáo rỗng. Không thay dữ liệu SQL.");
-            if (!await Js.InvokeAsync<bool>("confirm", $"Cân {machine.Id}, ngày {day:dd/MM/yyyy}: {report.Rows.Count} phiếu / {report.Net:0.###} kg. " +
-                "Hãy tạm dừng cân. Xác nhận sao lưu và thay toàn bộ phiếu SQL của cân/ngày này?")) return;
-            var latest = await Sync.DownloadAsync(machine.Id, address, day);
-            if (!Newtonsoft.Json.Linq.JToken.DeepEquals(report.Rows, latest.Rows) || report.Net != latest.Net)
-                throw new InvalidOperationException("Báo cáo trên cân đã thay đổi. Kiểm tra lại trước khi đồng bộ.");
-            await RequireActiveUserAsync();
+            var report = _downloadedReport ?? await DownloadScaleReportAsync(machine.Id, day, cancellation);
+            if (report.Rows.Count == 0) throw new ArgumentException("Báo cáo rỗng. Không ghi SQL.");
+            var preview = await ScaleReportCsvMerge.RunAsync(report, workshop, _syncMaterial, save: false, cancellation,
+                correctFromScale: Embedded);
+            if (preview.Unresolved > 0)
+            {
+                await using var db = new dbPMScontext();
+                _syncMaterials = await db.HqLoaiNguyenLieus.AsNoTracking().OrderBy(x => x.Ten)
+                    .Select(x => new ScaleMaterialOption(x.Id, x.Ten)).ToListAsync(cancellation);
+                _downloadedReport = report;
+                _syncNeedsMaterial = true;
+                _failed = true;
+                _message = $"Còn {preview.Unresolved} phiếu chưa có nguyên liệu tham chiếu. Chọn nguyên liệu hoặc nạp CSV có mã riêng theo từng dòng. Chưa ghi SQL.";
+                return;
+            }
+            if (preview.Added == 0 && preview.Corrections.Count == 0)
+            {
+                _failed = false;
+                _message = $"Đã đối chiếu {preview.Existing} phiếu. Không có Id nào cần bổ sung.";
+                if (Embedded) await NotifyEmbeddedCompletedAsync(report, preview);
+                ResetDownloadedReport();
+                return;
+            }
+            if (!Embedded && !await Js.InvokeAsync<bool>("confirm", cancellation, $"Cân {machine.Id}, ngày {day:dd/MM/yyyy}: {CsvSummary(preview)}. " +
+                "Chỉ bổ sung Id thiếu, không thay phiếu đã lưu. Tiếp tục?")) return;
+            await RequireActiveUserAsync(cancellation);
             if (Session.Get("XuongId") != workshop || !Devices.Items.Any(x => x.Id == machine.Id))
                 throw new UnauthorizedAccessException("Xưởng hoặc phạm vi tài khoản đã thay đổi.");
-            var result = await Sync.ReplaceAsync(latest, workshop);
+            var (backup, stagedReport) = await Sync.StageDownloadedCsvAsync(report, cancellation);
+            var result = await ScaleReportCsvMerge.RunAsync(stagedReport, workshop, _syncMaterial, save: true, cancellation,
+                correctFromScale: Embedded);
             _failed = false;
-            _message = $"Đã đồng bộ {result.Imported} phiếu / {result.Net:0.###} kg; thay {result.Removed} phiếu cũ. Bản sao: {result.Backup}";
+            _message = $"Đã đồng bộ. {CsvSummary(result)}. CSV nguồn: {backup}";
+            if (Embedded) await NotifyEmbeddedCompletedAsync(report, result);
+            ResetDownloadedReport();
         }
-        catch (Exception error) { Error(error); }
+        catch (Exception error) when (!_disposed) { Error(error); }
+        catch (Exception) when (cancellation.IsCancellationRequested) { }
         finally { _busy = false; }
+    }
+
+    private Task NotifyEmbeddedCompletedAsync(ScaleReportSync.Report report, ScaleReportCsvMerge.Result result)
+    {
+        _embeddedSyncComplete = true;
+        var corrected = result.Corrections.Count > 0 ? $", cập nhật {result.Corrections.Count}" : "";
+        _message = $"{report.Day:dd/MM/yyyy}: Đủ {result.Added + result.Existing + result.Corrections.Count}/{report.Rows.Count} phiếu (thêm {result.Added}{corrected})";
+        return OnEmbeddedSyncCompleted.InvokeAsync(_message);
+    }
+
+    private async Task<ScaleReportSync.Report> DownloadScaleReportAsync(string id, DateOnly day, CancellationToken cancellation)
+    {
+        string? address;
+        try
+        {
+            address = await Services.DeviceSettingsAddress.GetOrRequestAsync(
+                Machines, id, value => ScaleReportSync.TryGetReportAddress(value, out _), cancellation);
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException($"Không kết nối được cân {id}. Không gửi được yêu cầu lấy IP.", ex);
+        }
+        if (address == null)
+            throw new InvalidOperationException($"Không kết nối được cân {id}. Cân chưa trả IP hợp lệ cho Hub.");
+        try
+        {
+            return await Sync.DownloadAsync(id, address, day, cancellation);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == null)
+        {
+            throw new InvalidOperationException($"Không kết nối được cân {id} qua IP {address}. Chưa ghi SQL.", ex);
+        }
+        catch (OperationCanceledException ex)
+        {
+            throw new InvalidOperationException($"Không kết nối được cân {id}: quá thời gian chờ báo cáo qua IP {address}. Chưa ghi SQL.", ex);
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+
+    private void ResetDownloadedReport()
+    {
+        _downloadedReport = null;
+        _syncNeedsMaterial = false;
+        _syncMaterial = "";
     }
 
     private async Task ReadFile(InputFileChangeEventArgs args)
     {
         if (_busy) return;
         _busy = true; _file = null; _message = "";
+        _manualMaterial = ""; _manualRequired = false;
         try
         {
             if (!Login.IsUserAuthenticated()) throw new UnauthorizedAccessException("Vui lòng đăng nhập lại.");
@@ -187,7 +355,8 @@ else
             _products = await db.HqThanhPhams.AsNoTracking().OrderBy(x => x.Ten).ToListAsync();
             _sizes = await db.HqSizes.AsNoTracking().OrderBy(x => x.Ten).ToListAsync();
             var materials = await db.HqLoaiNguyenLieus.AsNoTracking().Select(x => new { x.Id, x.Ten }).ToListAsync();
-            _materialCodes = ScaleReportCsv.ResolveMaterials(file, materials.Select(x => (x.Id, x.Ten)));
+            _materials = materials.Select(x => (x.Id, x.Ten)).OrderBy(x => x.Ten).ToList();
+            _materialCodes = ScaleReportCsv.ResolveMaterials(file, _materials);
             static string Match(string name, IEnumerable<(string Id, string Name)> catalog)
             {
                 var matches = catalog.Where(x => string.Equals(x.Name.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -211,12 +380,14 @@ else
         {
             var workshop = Workshop();
             var report = CreateReport();
-            if (!await Js.InvokeAsync<bool>("confirm", $"Nạp file {_fileName}: cân {_machine}, ngày {report.Day:dd/MM/yyyy}, {report.Rows.Count} phiếu, {report.Net:0.###} kg. " +
-                "Bạn xác nhận file đầy đủ và các mã đối chiếu đúng? Toàn bộ phiếu SQL của đúng cân/ngày sẽ được sao lưu rồi thay bằng file này.")) return;
+            await RequireActiveUserAsync();
+            var preview = await ScaleReportCsvMerge.RunAsync(report, workshop, _manualMaterial, save: false);
+            if (!ShowCsvPreview(preview) || preview.Added == 0) return;
+            if (!await Js.InvokeAsync<bool>("confirm", $"Nạp file {_fileName}: {CsvSummary(preview)}. Chỉ thêm Id thiếu, không thay dữ liệu đã có. Tiếp tục?")) return;
             await RequireActiveUserAsync();
             if (Workshop() != workshop) throw new UnauthorizedAccessException("Xưởng đăng nhập đã thay đổi.");
-            var result = await Sync.ReplaceAsync(report, workshop);
-            _failed = false; _message = $"Đã nạp {result.Imported} phiếu / {result.Net:0.###} kg; thay {result.Removed} phiếu cũ. Bản sao: {result.Backup}";
+            var result = await ScaleReportCsvMerge.RunAsync(report, workshop, _manualMaterial, save: true);
+            _failed = false; _message = $"Đã nạp. {CsvSummary(result)}. Không sửa phiếu đã có.";
             _file = null;
         }
         catch (Exception error) { Error(error); }
@@ -238,16 +409,33 @@ else
         return ScaleReportCsv.Build(file, products, sizes, _materialCodes);
     }
 
-    private void CheckAssignments()
+    private async Task CheckAssignments()
     {
+        if (_busy || _file == null) return;
+        _busy = true;
         try
         {
+            await RequireActiveUserAsync();
             var report = CreateReport();
-            _failed = false;
-            _message = $"Đã kiểm tra: đủ {report.Rows.Count} phiếu / {report.Net:0.###} kg đã đối chiếu nguyên liệu từ CSV. Chưa ghi SQL.";
+            var preview = await ScaleReportCsvMerge.RunAsync(report, Workshop(), _manualMaterial, save: false);
+            ShowCsvPreview(preview);
         }
         catch (Exception error) { Error(error); }
+        finally { _busy = false; }
     }
+
+    private bool ShowCsvPreview(ScaleReportCsvMerge.Result result)
+    {
+        _manualRequired = result.Unresolved > 0 || result.Manual > 0;
+        _failed = result.Unresolved > 0;
+        _message = _failed
+            ? $"Còn {result.Unresolved} phiếu không có tham chiếu. Chọn nguyên liệu bên dưới rồi kiểm tra lại. Chưa ghi SQL."
+            : $"{CsvSummary(result)}. Chưa ghi SQL.";
+        return !_failed;
+    }
+
+    private static string CsvSummary(ScaleReportCsvMerge.Result result) =>
+        $"{result.Added} phiếu mới, {result.Existing} đã có; {result.Nearest} gán theo phiếu gần nhất, {result.Manual} gán theo nguyên liệu đã chọn";
 
     private void ClearAssignmentCheck() { _message = ""; _failed = false; }
 

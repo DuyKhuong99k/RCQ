@@ -22,7 +22,10 @@ public class DeviceController(
             var jsonString = data.ToString() ?? "";
             var jObject = JObject.Parse(jsonString);
 
-            var ip = (string)(jObject["ip"] ?? "192.168.1.1")!;
+            if (!System.Net.IPAddress.TryParse((string?)jObject["ip"], out var ip) ||
+                System.Net.IPAddress.Any.Equals(ip) || System.Net.IPAddress.IPv6Any.Equals(ip) ||
+                System.Net.IPAddress.IsLoopback(ip))
+                throw new ArgumentException("Địa chỉ IP cân không hợp lệ.");
             var mayCanId = (string)(jObject["id"] ?? "")!;
             var displayName = (string)(jObject["displayname"] ?? "")!;
 
@@ -33,7 +36,7 @@ public class DeviceController(
                 throw new Exception(errorCode);
             }
 
-            mayCan.IPAddr = ip;
+            mayCan.IPAddr = ip.ToString();
 
             if (displayName != "")
             {

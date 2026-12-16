@@ -539,36 +539,11 @@ public partial class MayCansService : ObservableObject, IMayCansService, IHqFirm
 
     public async Task<bool> CommandTare(string id, decimal? trongLuongTare)
     {
-        var rl = false;
-        var item = Find(id);
-        if (item != null)
-        {
-            try
-            {
-                //if (item.AType != AppType._type5)
-                //{
-                await hubContext.Clients.Client(item.ConnectionId ?? "").SendAsync("TARE", $"{trongLuongTare ?? 0}");
-                //}
-                //else
-                //{
-                //    var url = $"http://{item.IPAddr}/api/w/posts";
-                //    var _trongLuongTare = trongLuongTare ?? 0;
-                //    var data = new { trongluongtare = _trongLuongTare,Path="tare"};
-                //    var dataJson = JsonConvert.SerializeObject(data);
-                //    var dJson1 = HttpPost($"{url}",dataJson);
-                //}
-            }
-            catch (Exception e)
-            {
-                Console.WriteLine(e);
-                //return false;
-                throw e;
-            }
-
-            rl = true;
-        }
-
-        return rl;
+        var connectionId = Find(id)?.ConnectionId;
+        if (string.IsNullOrWhiteSpace(connectionId)) return false;
+        var argument = (trongLuongTare ?? 0m).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        await hubContext.Clients.Client(connectionId).SendAsync("TARE", argument);
+        return true; // Sent to SignalR; this firmware does not ACK the tare result.
     }
 
     public async Task<bool> CommandGetLo(string id)
@@ -1785,26 +1760,10 @@ public partial class MayCansService : ObservableObject, IMayCansService, IHqFirm
 
     public async Task<bool> CommandBtnpTare(string id)
     {
-        var rl = false;
-        var item = Find(id);
-        if (item != null)
-        {
-            try
-            {
-                await hubContext.Clients.Client(item.ConnectionId ?? "")
-                    .SendAsync("btnptare", "");
-            }
-            catch (Exception e)
-            {
-                Console.WriteLine(e);
-                //return false;
-                throw e;
-            }
-
-            rl = true;
-        }
-
-        return rl;
+        var connectionId = Find(id)?.ConnectionId;
+        if (string.IsNullOrWhiteSpace(connectionId)) return false;
+        await hubContext.Clients.Client(connectionId).SendAsync("btnptare", "");
+        return true;
     }
 
     public async Task<bool> CommandBtnpZero(string id)
@@ -1977,26 +1936,10 @@ public partial class MayCansService : ObservableObject, IMayCansService, IHqFirm
 
     public async Task<bool> CommandGetDeviceInfos(string id)
     {
-        var rl = false;
-        var item = Find(id);
-        if (item != null)
-        {
-            try
-            {
-                await hubContext.Clients.Client(item.ConnectionId ?? "")
-                    .SendAsync("GETINFOS", "");
-            }
-            catch (Exception e)
-            {
-                Console.WriteLine(e);
-                //return false;
-                throw e;
-            }
-
-            rl = true;
-        }
-
-        return rl;
+        var connectionId = Find(id, true)?.ConnectionId;
+        if (string.IsNullOrWhiteSpace(connectionId)) return false;
+        await hubContext.Clients.Client(connectionId).SendAsync("GETINFOS", "");
+        return true;
     }
 
     public async Task<bool> CommandPhieuCanSync(string id, DateTime dateTime)
@@ -2119,6 +2062,46 @@ public partial class MayCansService : ObservableObject, IMayCansService, IHqFirm
         return rl;
     }
 
+    public async Task ReloadCatalogAsync(CancellationToken cancellation = default)
+    {
+        await using var db = new Models.Repos.dbPMScontext();
+        var catalog = await db.MayCans.AsNoTracking().OrderBy(x => x.Idx).ToListAsync(cancellation);
+        ApplyCatalog(catalog);
+    }
+
+    public async Task LoadRecentHqAsync(MayCan machine, string workshop, CancellationToken cancellation = default)
+    {
+        if (machine.WKv != AppKV.Hq || string.IsNullOrWhiteSpace(workshop) ||
+            !string.Equals(machine.MaXuong, workshop, StringComparison.OrdinalIgnoreCase)) return;
+        var day = DateOnly.FromDateTime(ScaleWorkshopHistory.BusinessNow());
+        var limit = Math.Clamp(VmApp.MaxRowsView, 1, 100);
+        await using var db = new Models.Repos.dbPMScontext();
+        var recent = await db.HqPhieuCans.AsNoTracking()
+            .Where(x => x.MayCan == machine.Id && x.Ngay == day && x.MaXuong == workshop)
+            .OrderByDescending(x => x.NgayGio).ThenByDescending(x => x.Id).Take(limit).ToListAsync(cancellation);
+        lock (machine)
+        {
+            if (!ReferenceEquals(Find(machine.Id), machine) || machine.WKv != AppKV.Hq ||
+                !string.Equals(machine.MaXuong, workshop, StringComparison.OrdinalIgnoreCase)) return;
+            var merged = recent.Concat(machine.Items.OfType<HQ_PhieuCan>()
+                    .Where(x => x.Ngay == day && string.Equals(x.MaXuong, workshop, StringComparison.OrdinalIgnoreCase)))
+                .DistinctBy(x => x.Id).OrderByDescending(x => x.NgayGio).ThenByDescending(x => x.Id).Take(limit);
+            machine.Items = new MvvmHelpers.ObservableRangeCollection<object>(merged.Cast<object>().ToList());
+        }
+        NotifyItemChanged(machine);
+    }
+
+    private void ApplyCatalog(IReadOnlyList<MayCan> catalog)
+    {
+        lock (_lock)
+        {
+            var ids = catalog.Select(x => x.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (var id in Items.Keys)
+                if (!ids.Contains(id)) Remove(id);
+            foreach (var item in catalog) AddorUpdate(item);
+        }
+    }
+
     public void Load()
     {
         try
@@ -2140,7 +2123,6 @@ public partial class MayCansService : ObservableObject, IMayCansService, IHqFirm
             var itemsXepKhuonBlock = new List<PhieuCanXepKhuonBlock>();
             var itemsPhuPham = new List<PhieuCanPhuPham>();
             var itemsPhuPhamv2 = new List<PhieuCanPhuPhamv2>();
-            var itemsHq = new List<HQ_PhieuCan>();
             foreach (var appKv in WKvs)
                 switch (appKv)
                 {
@@ -2241,12 +2223,7 @@ public partial class MayCansService : ObservableObject, IMayCansService, IHqFirm
                             break;
                         }
                     case AppKV.Hq:
-                        {
-                            var _items = vmMain.VmPhieuCanHq.GetsLast<HQ_PhieuCan>(VmApp.DateTimeNow,
-                                VmApp.MaxRowsView);
-                            if (_items.Count > 0) itemsHq.AddRange(_items);
-                            break;
-                        }
+                        break; // Load recent HQ tickets only when that card is expanded.
                     case AppKV.XepKhuonBlock:
                         {
                             var _items = vmMain.VmPhieuCanXepKhuonBlock.GetsLast<PhieuCanXepKhuonBlock>(VmApp.DateTimeNow,
@@ -2429,55 +2406,12 @@ public partial class MayCansService : ObservableObject, IMayCansService, IHqFirm
                             break;
                         }
                     case AppKV.Hq:
-                        {
-                            var _items = itemsHq.Where(x => x.MayCan == mayCan.Id).ToList();
-                            if (_items.Count > 0)
-                            {
-                                mayCan.Items.AddRange(_items);
-                                mayCan.TongSoRo = itemsHq.Count;
-                                mayCan.TongTrongLuong = itemsHq.Sum(x => x.TrongLuong);
-                            }
-
-                            break;
-                        }
+                        break;
                     default:
                         throw new ArgumentOutOfRangeException();
                 }
 
-            lock (_lock)
-            {
-                //Items
-                // Create a new collection to hold the items to be added
-                var newItems = new List<MayCan>();
-                newItems.AddRange(items); // Use AddRange to add multiple items to the new collection
-                var itemRemoves = new List<MayCan>();
-                //Items.Clear();
-                // for (var i = 0; i < Items.Count; i++)
-                // {
-                //     var itemNotRemove = newItems.FirstOrDefault(x => x.Id == Items[i].Id);
-                //     if (itemNotRemove == null)
-                //         itemRemoves.Add(Items[i]);
-                // }
-                var newItemIds = new HashSet<string>(newItems.Select(x => x.Id));
-                foreach (var kvp in Items)
-                    if (!newItemIds.Contains(kvp.Key))
-                        itemRemoves.Add(kvp.Value);
-                foreach (var key in itemRemoves) Remove(key.Id);
-                foreach (var newItem in newItems)
-                {
-                    var _newItem = Find(newItem.Id); //Items.FirstOrDefault(x => x.Id == newItem.Id);
-                    if (_newItem != null)
-                        Update2(newItem);
-                    else
-                        AddorUpdate(newItem);
-                }
-
-                foreach (var item in itemRemoves) Remove(item.Id);
-                //Items.RemoveRange(itemRemoves);
-                //Items.Clear();
-                // Replace the existing collection with the new collection
-                //Items.ReplaceRange(newItems);
-            }
+            ApplyCatalog(items);
         }
         catch (Exception e)
         {

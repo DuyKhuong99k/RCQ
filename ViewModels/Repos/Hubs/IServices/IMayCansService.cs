@@ -22,6 +22,8 @@ namespace ViewModels.Repos.Hubs.IServices
         public void AddorUpdate(MayCan mayCan);
         public void Remove(string id);
         public void Load();
+        public Task ReloadCatalogAsync(CancellationToken cancellation = default);
+        public Task LoadRecentHqAsync(MayCan machine, string workshop, CancellationToken cancellation = default);
         public void Dis(string id);
         public void DisConnectionId(string id);
         public Task ExpandHandler(MayCan mayCan);

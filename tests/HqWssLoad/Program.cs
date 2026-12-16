@@ -25,7 +25,10 @@ using ViewModels.Repos.Hubs.IServices;
 
 if (!args.Contains("--sql-localdb"))
     throw new InvalidOperationException("Explicit --sql-localdb required; never read production configuration.");
-const int machinesCount = 30;
+var soak = args.Contains("--soak-8h") || args.Contains("--soak-smoke");
+var smoke = args.Contains("--soak-smoke");
+var machinesCount = soak || args.Contains("--12-scales") ? 12 : 30;
+var rounds = args.Contains("--12-scales") ? 25 : 5;
 const int seedRows = 100000;
 ThreadPool.SetMinThreads(100, 100); // match current PMSHub Program, not a new tuning setting
 var database = "RCQ_WssLoadTest_" + Guid.NewGuid().ToString("N");
@@ -36,7 +39,7 @@ var peers = new List<Peer>();
 var summaries = new List<Burst>();
 var now = ScaleWorkshopHistory.BusinessNow();
 var start = now.AddMinutes(-10);
-var ticketBase = now.AddMinutes(-3);
+var ticketBase = new DateTime(now.AddMinutes(-3).Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond);
 var usersMap = new ConcurrentDictionary<string, ClientInfo>();
 var machinesMap = new ConcurrentDictionary<string, MayCan>();
 var cards = new ObservableRangeCollection<TheTu>();
@@ -44,6 +47,7 @@ var people = new ObservableRangeCollection<NhanVienDaiThanh>();
 var ownCounts = new int[machinesCount];
 var expectedContext = 0;
 var roundIndex = 0;
+var expectedTickets = new Dictionary<string, (Peer Peer, DateTime Time)>();
 
 try
 {
@@ -146,18 +150,28 @@ try
         peer.Connection.On<string,string,string>("SETNHANVIEN",(_,_,_)=>Interlocked.Increment(ref peer.Identities));
         peers.Add(peer);
     }
-    await Task.WhenAll(peers.Select(async peer=>
+    Task ConnectPeers() => Task.WhenAll(peers.Select(async peer=>
     {
         await peer.Connection.StartAsync();
         var connectionId=peer.Connection.ConnectionId??throw new Exception("Negotiated connection Id missing");
         machinesMap[peer.Machine].ConnectionId=connectionId;
         usersMap[connectionId]=new ClientInfo{Id=peer.Machine,IsMayCan=true,IsActive=true,WKv=AppKV.Hq};
     }));
-    Console.WriteLine("READY: 30 real SignalR WebSocket connections; authentication pre-registered; GUI/background jobs/TLS/LAN not included.");
+    await ConnectPeers();
+    Console.WriteLine($"READY: {machinesCount} real SignalR WebSocket connections; authentication pre-registered; GUI/background jobs/TLS/LAN not included.");
 
-    async Task RunBurst(string label)
+    decimal Net(Peer peer) => soak ? 1.4m + peer.Index * .101m : 1.4m;
+    decimal Tare(Peer peer) => soak ? .71m + peer.Index * .013m : .71m;
+    bool Matches(HQ_PhieuCan? row, Peer peer, DateTime time) => row!=null && row.MayCan==peer.Machine && row.MaXuong=="1" &&
+        row.NgayGio==time && row.Ngay==DateOnly.FromDateTime(time) && row.TrongLuong==Net(peer) && row.TrongLuongTare==Tare(peer) &&
+        row.MaLoaiNguyenLieu=="XOAIDONG" && row.MaNhanVien=="BENCH_NV_"+peer.Index.ToString("D2") &&
+        row.TheId==peer.Card && row.MaLo=="BENCH_LO" && row.MaSize=="20X20" && row.MaThanhPham=="LM" && row.Status==1;
+
+    async Task RunBurst(string label, DateTime? scheduledTime = null, bool replay = false)
     {
-        var time=ticketBase.AddSeconds(2*roundIndex++);
+        var time=scheduledTime ?? ticketBase.AddSeconds(2*roundIndex++);
+        if (soak && !replay)
+            foreach (var peer in peers) expectedTickets.Add(peer.Machine+"."+time.ToString("yyyyMMddHHmmss"), (peer,time));
         var before=expectedContext;
         var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         long releasedAt=0;
@@ -168,12 +182,12 @@ try
             var dispatchMs=Stopwatch.GetElapsedTime(releasedAt,sentAt).TotalMilliseconds;
             var id=peer.Machine+"."+time.ToString("yyyyMMddHHmmss");
             var pending=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            peer.RequiredIdentities=Volatile.Read(ref peer.Identities)+1;
+            peer.RequiredIdentities=Volatile.Read(ref peer.Identities)+(replay ? 0 : 1);
             peer.Pending=pending;
             try
             {
                 var payload=JsonConvert.SerializeObject(new DataLite {Id=id,NgayGio=time.ToString("yyyyMMddHHmmss"),TheId=peer.Card,
-                    Stated="ST",TrongLuong=1.4m,TrongLuongTare=.71m});
+                    Stated="ST",TrongLuong=Net(peer),TrongLuongTare=Tare(peer)});
                 await peer.Connection.SendAsync("SendData","LITE",payload.Length,payload);
                 var json=await pending.Task.WaitAsync(TimeSpan.FromSeconds(60));
                 var elapsed=Stopwatch.GetElapsedTime(sentAt).TotalMilliseconds;
@@ -181,10 +195,10 @@ try
                 if((bool?)outer["IsError"]!=false) return new Sample(peer.Index,id,elapsed,dispatchMs,(string?)outer["DataError"]??"Missing success flag");
                 var data=JsonConvert.DeserializeObject<DataLiteRes>((string)outer["Data"]!)!;
                 var expectedOwn=ownCounts[peer.Index]+1;
-                var valid=data.Id==id && data.IsDataAction==1 && data.SaveStatus==HqOnlineResponse.Saved &&
+                var valid=data.Id==id && data.IsDataAction==1 && data.SaveStatus==HqOnlineResponse.Saved && (soak || (
                     data.TongSoRo==expectedOwn && data.TongTrongLuong==1.4m*expectedOwn &&
                     data.TongSoRoCan>=before+1 && data.TongSoRoCan<=before+machinesCount &&
-                    data.TongTrongLuongCan==data.TongSoRoCan*1.4m;
+                    data.TongTrongLuongCan==data.TongSoRoCan*1.4m));
                 return new Sample(peer.Index,id,elapsed,dispatchMs,valid?null:"Invalid Id/full totals");
             }
             catch(Exception ex) {return new Sample(peer.Index,id,Stopwatch.GetElapsedTime(sentAt).TotalMilliseconds,dispatchMs,ex.Message);}
@@ -194,7 +208,22 @@ try
         var samples=await Task.WhenAll(jobs);
         var batchMs=Stopwatch.GetElapsedTime(releasedAt).TotalMilliseconds;
         var ids=samples.Select(x=>x.Id).ToArray();
-        var inserted=await schema.Set<HQ_PhieuCan>().AsNoTracking().CountAsync(x=>ids.Contains(x.Id));
+        var stored=await schema.Set<HQ_PhieuCan>().AsNoTracking().Where(x=>ids.Contains(x.Id)).ToListAsync();
+        var inserted=stored.Count;
+        foreach(var sample in samples)
+        {
+            var peer=peers[sample.Index];
+            var ticket=stored.SingleOrDefault(x=>x.Id==sample.Id);
+            if(!Matches(ticket,peer,time))
+            {
+                var detail = $"SQL ticket differs from submitted record: {sample.Id}; " +
+                    $"ack error={sample.Error}; actual={{machine={ticket?.MayCan}, workshop={ticket?.MaXuong}, " +
+                    $"time={ticket?.NgayGio:O}, net={ticket?.TrongLuong}, tare={ticket?.TrongLuongTare}, " +
+                    $"material={ticket?.MaLoaiNguyenLieu}, employee={ticket?.MaNhanVien}, card={ticket?.TheId}}}; expected time={time:O}";
+                if(!soak) throw new Exception(detail);
+                Console.WriteLine("MISMATCH " + detail);
+            }
+        }
         var sorted=samples.Select(x=>x.Milliseconds).Order().ToArray();
         double P(double p)=>sorted[Math.Clamp((int)Math.Ceiling(p*sorted.Length)-1,0,sorted.Length-1)];
         var result=new Burst(label,samples.Count(x=>x.Error==null),inserted,Math.Round(batchMs,2),Math.Round(sorted.Average(),2),
@@ -202,13 +231,99 @@ try
             Math.Round(samples.Max(x=>x.DispatchMs),2));
         summaries.Add(result);Console.WriteLine("BURST "+JsonConvert.SerializeObject(result));
         foreach(var failure in samples.Where(x=>x.Error!=null))Console.WriteLine("FAILURE "+JsonConvert.SerializeObject(failure));
-        if(result.Success!=machinesCount || inserted!=machinesCount)throw new Exception("Burst failed; do not hide failures behind an average.");
-        for(var i=0;i<machinesCount;i++)ownCounts[i]++;
-        expectedContext+=machinesCount;
+        if(!soak && (result.Success!=machinesCount || inserted!=machinesCount))throw new Exception("Burst failed; do not hide failures behind an average.");
+        if(!replay)
+        {
+            for(var i=0;i<machinesCount;i++)ownCounts[i]++;
+            expectedContext+=machinesCount;
+        }
     }
 
-    await RunBurst("first_path_30");
-    for(var round=1;round<=5;round++)await RunBurst("warm_small_"+round);
+    if (soak)
+    {
+        var interval = smoke ? TimeSpan.FromSeconds(2) : TimeSpan.FromSeconds(10);
+        var total = smoke ? 20 : 2880;
+        var outages = smoke ? new Dictionary<int,int>{{4,3},{12,3}} : new Dictionary<int,int>{{360,9},{1440,9}};
+        var clock = Stopwatch.StartNew();
+        var wallStart = ScaleWorkshopHistory.BusinessNow();
+        var firstTicket = new DateTime(wallStart.Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond);
+        var backlog = new List<DateTime>();
+        var reconnectAt = -1;
+        var lateTicks = 0;
+        var reconnects = 0;
+        var recovered = 0;
+        var replays = 0;
+        DateTime? lastSent = null;
+        Console.WriteLine($"SOAK_START duration={interval*total} cadence={interval} planned_unique={total*machinesCount} start_vn={wallStart:yyyy-MM-dd HH:mm:ss} planned_end_vn={wallStart+interval*total:yyyy-MM-dd HH:mm:ss}");
+        for (var tick=0; tick<total; tick++)
+        {
+            var due = interval*tick;
+            var wait = due-clock.Elapsed;
+            if (wait>TimeSpan.Zero) await Task.Delay(wait);
+            if (clock.Elapsed-due>interval) lateTicks++;
+            var stamp = firstTicket+due;
+            if (outages.TryGetValue(tick, out var missed))
+            {
+                reconnectAt=tick+missed;
+                await Task.WhenAll(peers.Select(async peer =>
+                {
+                    var oldId = peer.Connection.ConnectionId!;
+                    await peer.Connection.StopAsync();
+                    usersMap.TryRemove(oldId,out _);
+                    if(peer.Connection.State != HubConnectionState.Disconnected) throw new Exception("Client did not disconnect");
+                    try { await peer.Connection.SendAsync("SendData","LITE",0,""); }
+                    catch(InvalidOperationException) { return; }
+                    throw new Exception("Unexpected send while disconnected");
+                }));
+                Console.WriteLine($"OUTAGE elapsed={clock.Elapsed:c} disconnected={peers.Count} planned_gap={interval*missed}");
+            }
+            if (reconnectAt>tick) { backlog.Add(stamp); continue; }
+            if (reconnectAt==tick)
+            {
+                await ConnectPeers();
+                reconnects++;
+                Console.WriteLine($"RECONNECTED elapsed={clock.Elapsed:c} clients={peers.Count} queued={backlog.Count*peers.Count}");
+                if(lastSent is { } prior)
+                {
+                    await RunBurst("replay_after_reconnect",prior,replay:true);
+                    replays += peers.Count;
+                }
+                foreach(var queued in backlog)
+                {
+                    await RunBurst("recover_queued",queued);
+                    recovered += peers.Count;
+                }
+                backlog.Clear();
+            }
+            await RunBurst("live_"+(tick+1),stamp);
+            lastSent=stamp;
+            if(tick%(smoke?5:30)==0)
+            {
+                using var process = Process.GetCurrentProcess();
+                Console.WriteLine($"PROGRESS elapsed={clock.Elapsed:c} unique_attempted={expectedTickets.Count} late_ticks={lateTicks} working_mb={process.WorkingSet64/1048576} managed_mb={GC.GetTotalMemory(false)/1048576}");
+            }
+        }
+        var finalWait=interval*total-clock.Elapsed;
+        if(finalWait>TimeSpan.Zero) await Task.Delay(finalWait);
+        await Task.WhenAll(machinesMap.Values.Select(HqOnlineUi.WhenIdleAsync)).WaitAsync(TimeSpan.FromSeconds(15));
+        var rows=await schema.Set<HQ_PhieuCan>().AsNoTracking().ToListAsync();
+        var sql=rows.ToLookup(row=>row.Id);
+        var missing=expectedTickets.Keys.Where(id=>!sql.Contains(id)).ToArray();
+        var duplicate=sql.Where(group=>group.Count()!=1).Select(group=>group.Key).ToArray();
+        var unexpected=sql.Where(group=>!expectedTickets.ContainsKey(group.Key)).Select(group=>group.Key).ToArray();
+        var wrong=rows.Where(row=>expectedTickets.TryGetValue(row.Id,out var item) && !Matches(row,item.Peer,item.Time)).Select(row=>row.Id).ToArray();
+        var ackFailures=summaries.Sum(batch=>machinesCount-batch.Success);
+        foreach(var (kind,ids) in new[]{("missing",missing),("duplicate",duplicate),("unexpected",unexpected),("wrong",wrong)})
+            foreach(var id in ids) Console.WriteLine($"SOAK_DIFF kind={kind} id={id}");
+        var passed=expectedTickets.Count==total*machinesCount && missing.Length+duplicate.Length+unexpected.Length+wrong.Length+ackFailures==0 &&
+            reconnects==outages.Count && lateTicks==0;
+        Console.WriteLine($"SOAK_RESULT passed={passed} elapsed={clock.Elapsed:c} planned={total*machinesCount} attempted={expectedTickets.Count} sql={rows.Count} missing={missing.Length} duplicate={duplicate.Length} wrong={wrong.Length} unexpected={unexpected.Length} ack_failures={ackFailures} reconnects={reconnects} recovered_attempts={recovered} replay_attempts={replays} late_ticks={lateTicks}");
+        if(!passed) Environment.ExitCode=1;
+        return;
+    }
+
+    await RunBurst($"first_path_{machinesCount}");
+    for(var round=1;round<=rounds;round++)await RunBurst("warm_small_"+round);
     // Synthetic current-context rows: test aggregate cost, not production data or throughput claims.
     await schema.Database.ExecuteSqlInterpolatedAsync($@"
         WITH N AS (SELECT TOP ({seedRows}) ROW_NUMBER() OVER(ORDER BY (SELECT NULL))-1 AS n
@@ -217,14 +332,14 @@ try
         (Id,STT,Ngay,NgayGio,MayCan,MaLo,MaSize,MaThanhPham,MaLoaiNguyenLieu,MaNhanVien,
          MaNhanVienPhucVu,MaNhanVienBanKiem,TrongLuong,TrongLuongTare,ChiSanLuong,Status,TheId,TheIdNhanVien,GhiChu,MaXuong)
         SELECT 'BENCH_SEED.'+CONVERT(varchar(20),n),0,CONVERT(date,{ticketBase}),{ticketBase.AddSeconds(-30)},
-            CONVERT(varchar(50),90000000+n%30),'BENCH_LO','20X20','LM','XOAIDONG',
-            'BENCH_NV_'+RIGHT('00'+CONVERT(varchar(2),n%30),2),'','',1.400,0.710,1,1,
-            '100000'+RIGHT('0000'+CONVERT(varchar(4),n%30),4),
-            '100000'+RIGHT('0000'+CONVERT(varchar(4),n%30),4),'','1' FROM N;");
+            CONVERT(varchar(50),90000000+n%{machinesCount}),'BENCH_LO','20X20','LM','XOAIDONG',
+            'BENCH_NV_'+RIGHT('00'+CONVERT(varchar(2),n%{machinesCount}),2),'','',1.400,0.710,1,1,
+            '100000'+RIGHT('0000'+CONVERT(varchar(4),n%{machinesCount}),4),
+            '100000'+RIGHT('0000'+CONVERT(varchar(4),n%{machinesCount}),4),'','1' FROM N;");
     for(var i=0;i<machinesCount;i++)ownCounts[i]+=seedRows/machinesCount+(i<seedRows%machinesCount?1:0);
     expectedContext+=seedRows;
     Console.WriteLine($"SEEDED: {seedRows} synthetic rows in same day/work context; all indexes from migration enabled.");
-    for(var round=1;round<=5;round++)await RunBurst("warm_100k_"+round);
+    for(var round=1;round<=rounds;round++)await RunBurst("warm_100k_"+round);
     var actual=await schema.Set<HQ_PhieuCan>().CountAsync();
     await Task.WhenAll(machinesMap.Values.Select(HqOnlineUi.WhenIdleAsync)).WaitAsync(TimeSpan.FromSeconds(5));
     if(actual!=expectedContext)throw new Exception($"Expected {expectedContext} SQL rows; got {actual}");
