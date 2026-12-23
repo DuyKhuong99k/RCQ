@@ -27,8 +27,9 @@ if (!args.Contains("--sql-localdb"))
     throw new InvalidOperationException("Explicit --sql-localdb required; never read production configuration.");
 var soak = args.Contains("--soak-8h") || args.Contains("--soak-smoke");
 var smoke = args.Contains("--soak-smoke");
-var machinesCount = soak || args.Contains("--12-scales") ? 12 : 30;
-var rounds = args.Contains("--12-scales") ? 25 : 5;
+var machinesCount = soak || args.Contains("--12-scales") ? 12 :
+    args.Contains("--50-scales") ? 50 : args.Contains("--1-scale") ? 1 : 30;
+var rounds = machinesCount is 1 or 12 or 50 ? 25 : 5;
 const int seedRows = 100000;
 ThreadPool.SetMinThreads(100, 100); // match current PMSHub Program, not a new tuning setting
 var database = "RCQ_WssLoadTest_" + Guid.NewGuid().ToString("N");
@@ -37,6 +38,8 @@ using var schema = new SchemaDb(connection);
 WebApplication? app = null;
 var peers = new List<Peer>();
 var summaries = new List<Burst>();
+var warmSmallLatencies = new List<double>();
+var warmSeededLatencies = new List<double>();
 var now = ScaleWorkshopHistory.BusinessNow();
 var start = now.AddMinutes(-10);
 var ticketBase = new DateTime(now.AddMinutes(-3).Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond);
@@ -225,6 +228,8 @@ try
             }
         }
         var sorted=samples.Select(x=>x.Milliseconds).Order().ToArray();
+        if (label.StartsWith("warm_small_", StringComparison.Ordinal)) warmSmallLatencies.AddRange(sorted);
+        if (label.StartsWith("warm_100k_", StringComparison.Ordinal)) warmSeededLatencies.AddRange(sorted);
         double P(double p)=>sorted[Math.Clamp((int)Math.Ceiling(p*sorted.Length)-1,0,sorted.Length-1)];
         var result=new Burst(label,samples.Count(x=>x.Error==null),inserted,Math.Round(batchMs,2),Math.Round(sorted.Average(),2),
             Math.Round(P(.5),2),Math.Round(P(.95),2),Math.Round(P(.99),2),Math.Round(sorted[0],2),Math.Round(sorted[^1],2),
@@ -343,6 +348,13 @@ try
     var actual=await schema.Set<HQ_PhieuCan>().CountAsync();
     await Task.WhenAll(machinesMap.Values.Select(HqOnlineUi.WhenIdleAsync)).WaitAsync(TimeSpan.FromSeconds(5));
     if(actual!=expectedContext)throw new Exception($"Expected {expectedContext} SQL rows; got {actual}");
+    foreach (var (phase, values) in new[] { ("warm-small", warmSmallLatencies), ("warm-100k", warmSeededLatencies) })
+    {
+        values.Sort();
+        double P(double p) => Math.Round(values[(int)Math.Ceiling(values.Count * p) - 1], 2);
+        Console.WriteLine("PHASE " + JsonConvert.SerializeObject(new { machinesCount, phase, samples = values.Count,
+            p50ms = P(.50), p95ms = P(.95), p99ms = P(.99), maxms = P(1) }));
+    }
     Console.WriteLine($"PASS: {summaries.Sum(x=>x.Success)} acknowledgements, {actual-seedRows} new SQL tickets, {peers.Sum(x=>x.Identities)} SETNHANVIEN messages; original seed={seedRows}.");
 }
 finally

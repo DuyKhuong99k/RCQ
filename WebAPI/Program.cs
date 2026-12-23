@@ -19,6 +19,13 @@ using WebAPI.Models;
 
 var builder = WebApplication.CreateBuilder(args);
 
+builder.Services.AddOptions<HubCatalogNotificationsOptions>()
+    .Bind(builder.Configuration.GetSection("HubCatalogNotifications"));
+builder.Services.AddHttpClient(HubCatalogNotifications.ClientName, client => client.Timeout = TimeSpan.FromSeconds(3))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false });
+builder.Services.AddSingleton<HubCatalogNotifications>();
+builder.Services.AddHostedService(services => services.GetRequiredService<HubCatalogNotifications>());
+
 // Add services to the container.
 
 builder.Services.AddControllers();

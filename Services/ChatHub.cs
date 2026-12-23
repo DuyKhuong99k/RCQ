@@ -156,7 +156,10 @@ public sealed class ChatHub(
             var client = userService.GetByConnectedId(Context.ConnectionId);
             machineId = client?.Id;
             if (client?.WKv == AppKV.Hq && (isLite || isAttendance))
+            {
                 delivery = HqFirmwareSend.Begin(Context.ConnectionId, Context.ConnectionAborted);
+                if (isLite) delivery.TicketTrace = HqTicketTrace.Start(machineId, dataJson);
+            }
             if (traceId != null)
             {
                 string? scanId = null;
@@ -251,6 +254,7 @@ public sealed class ChatHub(
     private async Task DeliverHqReply(string command, string request, string reply, HqFirmwareSend.Scope scope,
         string? machine, string? trace, double routeMs)
     {
+        var ticketTrace = scope.TicketTrace;
         if (!scope.TryBeginReply())
         {
             HqFirmwareSend.Log($"[HQ REPLY SKIPPED] Machine={machine}; Connection={scope.ConnectionId}; Original reply already attempted; SQL unchanged");
@@ -260,10 +264,13 @@ public sealed class ChatHub(
         var failure = scope.SendFailure;
         if (failure == null)
         {
+            ticketTrace?.Mark("HUB_TX_START", FormattableString.Invariant(
+                $"RouteMs={routeMs:F1}; SaveStatus={HqFirmwareSend.SaveStatus(reply)}"));
             var result = await HqFirmwareSend.RunAsync(token => Clients.Caller.SendAsync("ReceiveData", command, reply, token),
                 HqFirmwareSend.ReplyBudget, scope.ConnectionAborted);
             if (result.Sent)
             {
+                ticketTrace?.Mark("HUB_TX_DONE", FormattableString.Invariant($"SendMs={result.Milliseconds:F1}"));
                 // Send completion is not a firmware application ACK. Logging must not resend a completed frame.
                 try
                 {
@@ -282,6 +289,7 @@ public sealed class ChatHub(
         }
         // Parse audit-only metadata only on failed delivery, not on every successful ticket.
         var status = HqFirmwareSend.SaveStatus(reply);
+        ticketTrace?.Mark("HUB_TX_UNCONFIRMED", $"SaveStatus={status}; Target={failure.Target}; Reason={failure.Reason}");
         var id = ReplyCorrelationId(command, request);
         HqFirmwareSend.Log($"[HQ TRANSPORT UNCONFIRMED] Machine={machine}; Id={id}; Connection={scope.ConnectionId}; Cmd={command}; SaveStatus={status}; Target={failure.Target}; Reason={failure.Reason}; No retry, SQL unchanged");
         // A timed-out write may still be pending below SignalR. Abort the ORIGINAL connection

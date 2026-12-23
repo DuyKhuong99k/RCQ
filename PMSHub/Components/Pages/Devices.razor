@@ -11,6 +11,8 @@
 @inject ICoiService CoiService
 @inject ILocalStorageService LocalStorage
 @inject IToastService ToastService
+@inject Services.IHubEmployeeCardCatalog EmployeeCardCatalog
+@inject Services.HqEmployeeReplay EmployeeReplay
 @inject HttpClient Http
 @attribute [StreamRendering]
 @using Blazored.LocalStorage
@@ -1566,7 +1568,7 @@ else
             }
 
             <SfButton style="margin: 2px; width: 160px;" CssClass="e-primary"
-                      @onclick="() => ExecuteAction(() => MainService.VmNhanVien.Reload())">Nhân Viên
+                      disabled="@_reloadingEmployees" @onclick="ReloadEmployeesAsync">Nhân Viên
             </SfButton>
             <SfButton style="margin: 2px; width: 160px;" CssClass="e-primary"
                       @onclick="() => ExecuteAction(() => MainService.VmThe.Reload())">Thẻ Nhân Viên
@@ -1972,6 +1974,29 @@ else
 
     {
         await jsRuntime.InvokeVoidAsync("setIsDevice", false);
+    }
+
+    private bool _reloadingEmployees;
+
+    private async Task ReloadEmployeesAsync()
+    {
+        if (_reloadingEmployees || !LoginService.IsUserAuthenticated()) return;
+        _reloadingEmployees = true;
+        try
+        {
+            var machineIds = DeviceViewService.Items.Where(x => x.WKv == AppKV.Hq).Select(x => x.Id).ToArray();
+            await EmployeeCardCatalog.RefreshAsync();
+            var count = EmployeeReplay.Prepare(machineIds, MainService.VmNhanVien.Items);
+            ToastService.ShowToast(count > 0
+                ? $"Đã chuẩn bị danh mục cho {count} cân HQ. Bấm Down Nhân viên trên cân."
+                : "Đã tải lại danh mục nhân viên trên Hub.", ToastType.Success);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine(ex);
+            ToastService.ShowToast("Không tải lại được danh mục nhân viên. Hãy thử lại.", ToastType.Error);
+        }
+        finally { _reloadingEmployees = false; }
     }
 
     public void ExecuteAction(Action action)

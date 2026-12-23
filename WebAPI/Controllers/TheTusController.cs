@@ -8,6 +8,8 @@ using Microsoft.EntityFrameworkCore;
 using Models.Repos;
 using Models.Repos.Models;
 using ViewModels.Repos.API;
+using AppModels;
+using WebAPI.Models;
 
 namespace WebAPI.Controllers
 {
@@ -16,10 +18,12 @@ namespace WebAPI.Controllers
     public class TheTusController : ControllerBase
     {
         private readonly dbPMScontext _context;
+        private readonly HubCatalogNotifications _catalogNotifications;
 
-        public TheTusController(dbPMScontext context)
+        public TheTusController(dbPMScontext context, HubCatalogNotifications catalogNotifications)
         {
             _context = context;
+            _catalogNotifications = catalogNotifications;
         }
         private MainViewModel Vm => MainViewModel.Instance;
         // GET: api/TheTus
@@ -65,7 +69,8 @@ namespace WebAPI.Controllers
             {
                 return NotFound();
             }
-            Vm.VmThe.Update_Command.Execute(theTu);
+            if (!Vm.VmThe.UpdateWithResult(theTu)) return Problem("Chưa xác nhận cập nhật được thẻ.");
+            _catalogNotifications.Committed(CatalogArea.Cards);
             return NoContent();
         }
 
@@ -82,7 +87,8 @@ namespace WebAPI.Controllers
             {
                 return Conflict();
             }
-            Vm.VmThe.Insert_Command.Execute(theTu);
+            if (!Vm.VmThe.InsertWithResult(theTu)) return Problem("Chưa xác nhận thêm được thẻ.");
+            _catalogNotifications.Committed(CatalogArea.Cards);
             return CreatedAtAction("Get", new { id = theTu.MaTheTu }, theTu);
         }
 
@@ -100,7 +106,8 @@ namespace WebAPI.Controllers
                 return NotFound();
             }
 
-            Vm.VmThe.Delete_Command.Execute(theTu);
+            if (!Vm.VmThe.DeleteWithResult(theTu)) return Problem("Chưa xác nhận xóa được thẻ.");
+            _catalogNotifications.Committed(CatalogArea.Cards);
 
             return NoContent();
         }

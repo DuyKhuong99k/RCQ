@@ -82,6 +82,8 @@ public static class HqOnlineWeightWriter
         using var deadline = new CancellationTokenSource(window);
         var token = deadline.Token;
         db.Database.SetCommandTimeout(CommandTimeoutSeconds);
+        var trace = HqTicketTrace.ForTicket(machine, data.Id);
+        trace?.Mark("SQL_START");
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, token);
         await ScaleAttendanceTransferService.LockCardAsync(db, data.TheId, token);
         var machineResource = "HQOnlineMachine:" + machine;
@@ -98,6 +100,7 @@ public static class HqOnlineWeightWriter
         {
             if (!MatchesRequest(saved, data, machine)) return new(null, false, ConflictError);
             await tx.CommitAsync(token);
+            trace?.Mark("SQL_ALREADY_SAVED");
             return new(saved, false, null);
         }
         if (data.IsWaiting) return new(null, false, WaitingError);
@@ -112,6 +115,7 @@ public static class HqOnlineWeightWriter
         await db.SaveChangesAsync(token);
         // Never retry INSERT automatically. If commit/cancellation is ambiguous, caller returns UNKNOWN.
         await tx.CommitAsync(token);
+        trace?.Mark("SQL_COMMIT");
         return new(item, true, null);
     }
 

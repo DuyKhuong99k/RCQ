@@ -14,6 +14,8 @@ public sealed class HqOnlineTiming(string machine, string id) : IDisposable
     public void Dispose()
     {
         var total = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        HqTicketTrace.ForTicket(machine, id)?.Mark("ROUTE_TIMING", FormattableString.Invariant(
+            $"Outcome={Outcome}; QueueMs={QueueMs:F1}; SqlMs={SqlMs:F1}; TotalsMs={TotalsMs:F1}; IdentityMs={IdentityMs:F1}"));
         if (total >= 2000)
             HqFirmwareSend.Log(FormattableString.Invariant($"[HQ ONLINE SLOW] Machine={machine}; Id={id}; Outcome={Outcome}; TotalMs={total:F0}; QueueMs={QueueMs:F0}; SqlMs={SqlMs:F0}; TotalsMs={TotalsMs:F0}; IdentityMs={IdentityMs:F0}"));
     }

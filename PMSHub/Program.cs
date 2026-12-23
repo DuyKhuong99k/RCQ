@@ -107,7 +107,15 @@ builder.Services.AddSignalR(options =>
 });
 builder.Services.AddSingleton<MainViewModel>();
 builder.Services.AddSingleton<IMainService, MainViewModel>();
-builder.Services.AddSingleton<IHubEmployeeCardCatalog, HubEmployeeCardCatalog>();
+builder.Services.AddSingleton<HubEmployeeCardCatalog>();
+builder.Services.AddSingleton<IHubEmployeeCardCatalog>(services => services.GetRequiredService<HubEmployeeCardCatalog>());
+builder.Services.AddOptions<HubEmployeeCardCatalogMonitorOptions>()
+    .Bind(builder.Configuration.GetSection("EmployeeCardCatalogRefresh"));
+builder.Services.AddHostedService<HubEmployeeCardCatalogMonitor>();
+builder.Services.AddSingleton<AppModels.CatalogSignalQueue>();
+builder.Services.AddOptions<HubCatalogSignalOptions>().Bind(builder.Configuration.GetSection("HubCatalogNotifications"));
+builder.Services.AddHostedService<HubCatalogSignalWorker>();
+builder.Services.AddSingleton<HqEmployeeReplay>();
 builder.Services.AddSingleton<ICoiService, CoiService>();
 builder.Services.AddSingleton<IMayCansService, MayCansService>();
 builder.Services.AddSingleton(typeof(HighThroughputQueue<>));

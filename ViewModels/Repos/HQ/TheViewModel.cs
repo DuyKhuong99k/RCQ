@@ -150,11 +150,13 @@ namespace ViewModels.Repos.HQ
             return dao.Delete(items);
         }
         [RelayCommand(CanExecute = nameof(IsItemPass))]
-        private void Delete_(TheTu item)
+        private void Delete_(TheTu item) => DeleteWithResult(item);
+
+        public bool DeleteWithResult(TheTu item)
         {
             try
             {
-                if (Delete(item) > 0)
+                if (Delete(item) <= 0) return false;
                     lock (Items)
                     {
                         var _item = Items.SingleOrDefault(x => x.MaTheTu == item.MaTheTu);
@@ -165,12 +167,14 @@ namespace ViewModels.Repos.HQ
                             //Items.Insert(index,item);
                         }
                     }
+                return true;
             }
             catch (Exception e)
             {
                 Console.WriteLine(e);
                 //throw;
                 VmMessage.SetExceptionCommand.Execute(e);
+                return false;
             }
         }
 
@@ -219,7 +223,9 @@ namespace ViewModels.Repos.HQ
         }
 
         [RelayCommand(CanExecute = nameof(IsItemPass))]
-        private void Insert_(TheTu item)
+        private void Insert_(TheTu item) => InsertWithResult(item);
+
+        public bool InsertWithResult(TheTu item)
         {
             try
             {
@@ -232,6 +238,7 @@ namespace ViewModels.Repos.HQ
                     }
                     VmMessage.MessageBoxShow("Thực Hiện Xong", "Thông Báo", 0);
                     IsWindowItemShown = false;
+                    return true;
                 }
                 else
                 {
@@ -245,6 +252,7 @@ namespace ViewModels.Repos.HQ
                 //throw;
                 VmMessage.SetExceptionCommand.Execute(e);
             }
+            return false;
         }
 
         [RelayCommand()]
@@ -377,11 +385,13 @@ namespace ViewModels.Repos.HQ
             return dao.Update(items);
         }
         [RelayCommand(CanExecute = nameof(IsItemPass))]
-        private void Update_(TheTu item)
+        private void Update_(TheTu item) => UpdateWithResult(item);
+
+        public bool UpdateWithResult(TheTu item)
         {
             try
             {
-                if (Update(item) > 0)
+                if (Update(item) <= 0) return false;
                     lock (Items)
                     {
                         var _item = Items.SingleOrDefault(x => x.MaTheTu == item.MaTheTu);
@@ -392,12 +402,14 @@ namespace ViewModels.Repos.HQ
                             Items.Insert(index, item);
                         }
                     }
+                return true;
             }
             catch (Exception e)
             {
                 Console.WriteLine(e);
                 //throw;
                 VmMessage.SetExceptionCommand.Execute(e);
+                return false;
             }
         }
         [RelayCommand()]

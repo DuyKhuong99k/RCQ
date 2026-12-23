@@ -50,6 +50,12 @@ typeof(MayCansService).GetField("hubContext", BindingFlags.NonPublic | BindingFl
 try
 {
     await schema.Database.EnsureCreatedAsync();
+    if (args.Contains("--catalog-signal-only"))
+    {
+        await CatalogSignalSqlChecks.Run(schema, connection, Check);
+        Console.WriteLine($"PASS: {checks} catalog notification SQL assertions.");
+        return;
+    }
     schema.AddRange(new HQ_ThanhPham { Id = "BV", Ten = "OLD", SuDung = true },
         new HQ_ThanhPham { Id = "BVT1", Ten = "NEW", SuDung = true },
         new HQ_LoaiNguyenLieu { Id = "XOAIDONG", Ten = "MATERIAL", SuDung = true },

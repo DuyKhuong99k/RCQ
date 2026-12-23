@@ -6,6 +6,8 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Reference Include="Services"><HintPath>../../PMSHub/bin/Release/net8.0/Services.dll</HintPath></Reference>
+    <Reference Include="AppModels"><HintPath>../../PMSHub/bin/Release/net8.0/AppModels.dll</HintPath></Reference>
+    <Reference Include="WebAPI"><HintPath>../../WebAPI/bin/Release/net8.0/WebAPI.dll</HintPath></Reference>
     <Reference Include="EAD"><HintPath>../../PMSHub/bin/Release/net8.0/EAD.dll</HintPath></Reference>
     <Reference Include="PMSHub"><HintPath>../../PMSHub/bin/Release/net8.0/PMSHub.dll</HintPath></Reference>
     <Reference Include="Models"><HintPath>../../PMSHub/bin/Release/net8.0/Models.dll</HintPath></Reference>

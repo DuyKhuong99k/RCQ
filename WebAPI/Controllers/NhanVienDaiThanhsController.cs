@@ -10,6 +10,7 @@ using Models.Repos;
 using Models.Repos.Models;
 using ViewModels.Repos.API;
 using WebAPI.Models;
+using AppModels;
 
 namespace WebAPI.Controllers
 {
@@ -18,11 +19,13 @@ namespace WebAPI.Controllers
     public class NhanVienDaiThanhsController : ControllerBase
     {
         private readonly dbPMScontext _context;
+        private readonly HubCatalogNotifications _catalogNotifications;
         private readonly AppSetting _appSettings;
 
-        public NhanVienDaiThanhsController(dbPMScontext context)
+        public NhanVienDaiThanhsController(dbPMScontext context, HubCatalogNotifications catalogNotifications)
         {
             _context = context;
+            _catalogNotifications = catalogNotifications;
         }
         private MainViewModel Vm => MainViewModel.Instance;
 
@@ -333,6 +336,7 @@ namespace WebAPI.Controllers
                     Errors = new List<string> { ex.Message.ToString() }
                 });
             }
+            _catalogNotifications.Committed(CatalogArea.Employees);
             return Ok(new ApiResponse
             {
                 Success = true,
@@ -398,9 +402,11 @@ namespace WebAPI.Controllers
             nhanVien.MaChamCong = model.MaChamCong;
 
             // Lưu thay đổi vào cơ sở dữ liệu
+            var profileCommitted = false;
             try
             {
                 await _context.SaveChangesAsync();
+                profileCommitted = true;
                 // Tạo bản ghi mới cho bảng HqLoaiNguyenLieuUs
                 var newItemUs = new HQ_NhanVien_U()
                 {
@@ -448,6 +454,11 @@ namespace WebAPI.Controllers
                     Message = "Đã xảy ra lỗi khi cập nhật dữ liệu.",
                     Errors = new List<string> { ex.Message }
                 });
+            }
+            finally
+            {
+                // This API already saves the profile first and its journal separately.
+                if (profileCommitted) _catalogNotifications.Committed(CatalogArea.Employees);
             }
             return Ok(new ApiResponse
             {
@@ -530,6 +541,7 @@ namespace WebAPI.Controllers
                 });
             }
 
+            _catalogNotifications.Committed(CatalogArea.Employees);
             return Ok(new ApiResponse
             {
                 Success = true,

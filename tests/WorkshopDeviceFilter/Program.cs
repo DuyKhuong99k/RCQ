@@ -71,11 +71,15 @@ Check(!login.Contains("@bind-Value=\"@MainService.VmXiNghiep.SelectedItem\"") &&
 Check(login.Contains("x.SuDung == true") && login.Contains("if (workshop == null)"), "Bắt buộc chọn xưởng hợp lệ đang sử dụng");
 await CardEnrollmentChecks.Run(Check);
 await EmployeeCardCatalogChecks.Run(Check);
+EmployeeReplayChecks.Run(Check);
+await CatalogSignalChecks.Run(Check);
 await LoginCatalogChecks.Run(Check);
 await HubNavigationChecks.Run(Check);
 await HubEmployeeUiChecks.Run(Check);
 HubEmployeeExcelChecks.Run(Check, args.FirstOrDefault(value => value.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase)));
+#if !EMPLOYEE_REPLAY_ONLY
 await UiRegressionChecks.Run(Check);
+#endif
 LoginAccountChecks.Run(Check);
 Console.WriteLine($"PASS: {checks} checks. No SQL connection or firmware commands.");
 
