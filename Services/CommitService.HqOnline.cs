@@ -167,6 +167,21 @@ public partial class CommitService
                 ScaleWorkContext.Create(item.MaThanhPham, item.MaLoaiNguyenLieu, item.MaXuong), cancellation)
                 : Task.FromResult<string?>(null));
         }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or DbUpdateException or OperationCanceledException)
+        {
+            HqOnlineWeightWriter.Verification? verified = null;
+            try { verified = await HqOnlineWeightWriter.VerifyAsync(CreateHqOnlineDb, data, machine.Id); }
+            catch (Exception verificationError)
+            {
+                HqFirmwareSend.Log($"[HQ ONLINE VERIFY ERROR] Machine={machine.Id}; Id={data.Id}; Type={verificationError.GetType().Name}");
+            }
+            if (verified == null) throw; // Preserve the original write error and UNKNOWN.
+            if (verified.Status == HqOnlineWeightWriter.VerificationStatus.Absent)
+                return Fail(ScaleOnlineMessages.VerifiedNotSaved);
+            if (verified.Status == HqOnlineWeightWriter.VerificationStatus.Conflict)
+                return Fail(HqOnlineWeightWriter.ConflictError);
+            result = new(verified.Item, true, null);
+        }
         finally { timing.SqlMs = Stopwatch.GetElapsedTime(saving).TotalMilliseconds; }
         if (result.Error != null) return Fail(result.Error);
         var item = result.Item!;

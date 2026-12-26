@@ -49,23 +49,17 @@ ACK giữ dạng đối tượng/mảng tương ứng request, trả Id và Stat
 Log `[HQ BACKUP OK]` ghi Received/Inserted/Existing. `[HQ BACKUP ERROR]` ghi lỗi cụ thể.
 Độ dài truyền chấp nhận số ký tự hoặc số byte UTF-8 khớp chính xác.
 
-Phiếu khác Id nhưng cùng dữ liệu còn lại (kể cả STT, máy, thẻ, nhân viên, xưởng,
-các mã sản phẩm, trọng lượng, tare và trạng thái) phải cách nhau ít nhất 30 giây
-theo `NgayGio`. Không so sánh `Id`, `Ngay`, `NgayGio` để xác định cùng nội dung;
-thời gian trong ghi chú tự sinh `[HQ_BACKUP] ...` cũng không làm khác nội dung.
-Ghi chú nghiệp vụ vẫn được so sánh; NULL/chuỗi rỗng ở trường tùy chọn cùng nghĩa.
-Kiểm tra cả hai phía thời gian để backup gửi ngược thứ tự không lọt phiếu trùng,
-kể cả qua nửa đêm và các phiếu mới trong cùng mảng chưa SaveChanges.
-Một phiếu trùng làm hủy cả đợt backup như các lỗi kiểm tra khác.
+Phiếu khác Id được xử lý riêng, kể cả cùng nội dung và cách nhau dưới 30 giây.
+Firmware kiểm soát việc tạo phiếu trùng; Hub vẫn xác nhận gửi lại theo Id và
+từ chối một mảng backup có Id lặp trong chính mảng đó.
 Cân online, backup và API HTTP dùng chung khóa SQL theo thẻ trong lúc kiểm tra/lưu.
 
-Kiểm thử: build `PMSHub/PMSHub.csproj`, sau đó chạy
-`dotnet run --project tests/HqWeightDuplicate/HqWeightDuplicate.csproj`.
-Thêm `-- --sql-localdb` trên Windows để kiểm tra SQL và yêu cầu đồng thời trong
+Kiểm thử: build Release `PMSHub/PMSHub.csproj`, sau đó chạy
+`dotnet run --project tests/HqHttpBackup/HqHttpBackup.csproj -- --sql-localdb`
+trên Windows để kiểm tra SQL và yêu cầu đồng thời trong
 database LocalDB tạm riêng; không đọc cấu hình/kết nối database PMS đang dùng.
 
 Triển khai lại PMSHub; không cần migration/schema mới. Sau ReSync ngày 12/10/2026
-máy 7779520, kỳ vọng 44 phiếu / 322,550 kg **nếu** đủ lịch sử ca, metadata hợp lệ
-và không có phiếu trùng nội dung trong vòng 30 giây.
+máy 7779520, kỳ vọng 44 phiếu / 322,550 kg **nếu** đủ lịch sử ca và metadata hợp lệ.
 Không xóa dữ liệu firmware trước khi đối chiếu SQL theo Id và tổng trọng lượng.
 Không tự import CSV, thay đổi giờ cân hoặc vượt qua kiểm tra ca để đạt số lượng kỳ vọng.

@@ -1,0 +1,28 @@
+-- Run manually on the intended HQ database before enabling reconciliation.
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+IF OBJECT_ID(N'dbo.HQ_ChoDoiSoat', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.HQ_ChoDoiSoat (
+        Id bigint IDENTITY(1,1) NOT NULL CONSTRAINT PK_HQ_ChoDoiSoat PRIMARY KEY,
+        Loai varchar(20) NOT NULL,
+        MaGoc varchar(100) NOT NULL,
+        MayCan varchar(50) NOT NULL,
+        Nguon varchar(30) NOT NULL,
+        NoiDung nvarchar(max) NOT NULL,
+        Hash char(64) NOT NULL,
+        LyDo nvarchar(400) NOT NULL,
+        LanDau datetime2 NOT NULL,
+        LanCuoi datetime2 NOT NULL,
+        SoLan int NOT NULL,
+        TrangThai varchar(20) NOT NULL,
+        NguoiXuLy int NULL,
+        GhiChu nvarchar(400) NULL,
+        CONSTRAINT CK_HQ_ChoDoiSoat_Loai CHECK (Loai IN ('PHIEU','CHAMCONG')),
+        CONSTRAINT CK_HQ_ChoDoiSoat_TrangThai CHECK (TrangThai IN ('CHO','DA_LUU','BO_QUA'))
+    );
+END;
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.HQ_ChoDoiSoat')
+    AND name = N'IX_HQ_ChoDoiSoat_Loai_MaGoc_Hash')
+    CREATE UNIQUE INDEX IX_HQ_ChoDoiSoat_Loai_MaGoc_Hash ON dbo.HQ_ChoDoiSoat(Loai, MaGoc, Hash);
+COMMIT TRANSACTION;

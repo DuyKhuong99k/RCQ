@@ -3,6 +3,7 @@ namespace Services;
 /// <summary>Short HMI text for the new HQ online flow only. Legacy messages stay unchanged.</summary>
 public static class ScaleOnlineMessages
 {
+    public const string VerifiedNotSaved = "Chưa lưu phiếu. Quẹt lại";
     public const string Unstable = "Cân chưa ổn định. Không lưu phiếu";
     public const string ZeroWeight = "Số kg bằng 0. Không lưu phiếu";
     public const string NegativeWeight = "Số kg âm. Không lưu phiếu";

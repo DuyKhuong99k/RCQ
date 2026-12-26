@@ -22,11 +22,14 @@ public sealed class ChatHub(
     {
         try
         {
+            var diagnostic = TraceScale(id, "SignalR /chathub · Auth");
             var o = new JObject();
             var active = communicationService.AuthProc(Context.ConnectionId, id, wType, dataJson);
             o["active"] = active;
             var jsonStr = o.ToString();
+            diagnostic?.Mark("HUB_TX_START", active ? "Xác thực thành công" : "Xác thực bị từ chối", jsonStr, "ReceiveMessage");
             await Clients.Caller.SendAsync("ReceiveMessage", jsonStr);
+            diagnostic?.Mark("HUB_TX_DONE", target: "ReceiveMessage");
             if (!active)
             { 
                 userService.RemoveByConnectedId(Context.ConnectionId);
@@ -128,6 +131,11 @@ public sealed class ChatHub(
     {
         try
         {
+            if (ScaleTraceJournal.Shared.HasActive)
+            {
+                var client = userService.GetByConnectedId(Context.ConnectionId);
+                TraceScale(client?.Id, "SignalR /chathub · Kết nối", stage: "DISCONNECTED");
+            }
             userService.RemoveByConnectedId(Context.ConnectionId);
             mayCansService.DisConnectionId(Context.ConnectionId);
             //mayCansService.NotifyItemChanged(mayCan);
@@ -151,14 +159,17 @@ public sealed class ChatHub(
         var traceId = isAttendance ? Guid.NewGuid().ToString("N") : null;
         string? machineId = null;
         HqFirmwareSend.Scope? delivery = null;
+        HqTicketTrace? diagnostic = null;
         try
         {
             var client = userService.GetByConnectedId(Context.ConnectionId);
             machineId = client?.Id;
+            if (ScaleTraceJournal.Shared.Targets(machineId))
+                diagnostic = TraceScale(machineId, $"SignalR /chathub · SendData / {command}", isLite ? dataJson : null, isLite);
             if (client?.WKv == AppKV.Hq && (isLite || isAttendance))
             {
                 delivery = HqFirmwareSend.Begin(Context.ConnectionId, Context.ConnectionAborted);
-                if (isLite) delivery.TicketTrace = HqTicketTrace.Start(machineId, dataJson);
+                delivery.TicketTrace = diagnostic;
             }
             if (traceId != null)
             {
@@ -184,9 +195,15 @@ public sealed class ChatHub(
                 if (delivery != null || isLite)
                 {
                     delivery ??= HqFirmwareSend.Begin(Context.ConnectionId, Context.ConnectionAborted);
+                    delivery.TicketTrace ??= diagnostic;
                     await DeliverHqReply(command, dataJson, rejectError, delivery, machineId, traceId, 0);
                 }
-                else await Clients.Caller.SendAsync("ReceiveData", command, rejectError);
+                else
+                {
+                    diagnostic?.Mark("HUB_TX_START", "Từ chối", isLite ? rejectError : null, "ReceiveData");
+                    await Clients.Caller.SendAsync("ReceiveData", command, rejectError);
+                    diagnostic?.Mark("HUB_TX_DONE", target: "ReceiveData");
+                }
                 return;
             }
             var routeStarted = Stopwatch.GetTimestamp();
@@ -198,7 +215,9 @@ public sealed class ChatHub(
                 return;
             }
             // HQ online has already returned through its bounded delivery path.
+            diagnostic?.Mark("HUB_TX_START", payload: isLite ? dataToSend : null, target: "ReceiveData");
             await Clients.Caller.SendAsync("ReceiveData", command, dataToSend);
+            diagnostic?.Mark("HUB_TX_DONE", target: "ReceiveData");
             if (traceId != null)
                 logger.LogInformation(
                     "[CHAMCONG TX] UTC={Utc:O} PID={Pid} Trace={Trace} Connection={Connection} Hash={Hash}",
@@ -207,6 +226,7 @@ public sealed class ChatHub(
         }
         catch (Exception e)
         {
+            diagnostic?.Mark("HUB_ERROR", e.GetType().Name);
             if (delivery != null)
             {
                 HqFirmwareSend.Log($"[HQ ROUTE ERROR] Machine={machineId}; Error={e.GetType().Name}; Outcome=UNKNOWN");
@@ -226,7 +246,9 @@ public sealed class ChatHub(
                 var errorResponse = CreateSendDataError(command, dataJson, machineId,
                     isLite ? ScaleOnlineMessages.ProcessingError : "Máy chủ bận hoặc lỗi xử lý: " + e.Message,
                     isLite ? HqOnlineResponse.Unknown : null);
+                diagnostic?.Mark("HUB_TX_START", payload: isLite ? errorResponse : null, target: "ReceiveData");
                 await Clients.Caller.SendAsync("ReceiveData", command, errorResponse);
+                diagnostic?.Mark("HUB_TX_DONE", target: "ReceiveData");
             }
             catch { /* tránh ngoại lệ lồng */ }
         }
@@ -265,12 +287,12 @@ public sealed class ChatHub(
         if (failure == null)
         {
             ticketTrace?.Mark("HUB_TX_START", FormattableString.Invariant(
-                $"RouteMs={routeMs:F1}; SaveStatus={HqFirmwareSend.SaveStatus(reply)}"));
+                $"RouteMs={routeMs:F1}; SaveStatus={HqFirmwareSend.SaveStatus(reply)}"), payload: string.Equals(command, "LITE", StringComparison.OrdinalIgnoreCase) ? reply : null, target: "ReceiveData");
             var result = await HqFirmwareSend.RunAsync(token => Clients.Caller.SendAsync("ReceiveData", command, reply, token),
                 HqFirmwareSend.ReplyBudget, scope.ConnectionAborted);
             if (result.Sent)
             {
-                ticketTrace?.Mark("HUB_TX_DONE", FormattableString.Invariant($"SendMs={result.Milliseconds:F1}"));
+                ticketTrace?.Mark("HUB_TX_DONE", FormattableString.Invariant($"SendMs={result.Milliseconds:F1}"), target: "ReceiveData");
                 // Send completion is not a firmware application ACK. Logging must not resend a completed frame.
                 try
                 {
@@ -289,7 +311,7 @@ public sealed class ChatHub(
         }
         // Parse audit-only metadata only on failed delivery, not on every successful ticket.
         var status = HqFirmwareSend.SaveStatus(reply);
-        ticketTrace?.Mark("HUB_TX_UNCONFIRMED", $"SaveStatus={status}; Target={failure.Target}; Reason={failure.Reason}");
+        ticketTrace?.Mark("HUB_TX_UNCONFIRMED", $"SaveStatus={status}; Target={failure.Target}; Reason={failure.Reason}", target: failure.Target);
         var id = ReplyCorrelationId(command, request);
         HqFirmwareSend.Log($"[HQ TRANSPORT UNCONFIRMED] Machine={machine}; Id={id}; Connection={scope.ConnectionId}; Cmd={command}; SaveStatus={status}; Target={failure.Target}; Reason={failure.Reason}; No retry, SQL unchanged");
         // A timed-out write may still be pending below SignalR. Abort the ORIGINAL connection
@@ -532,12 +554,28 @@ public sealed class ChatHub(
         });
     }
 
+    private HqTicketTrace? TraceScale(string? machine, string route, string? request = null, bool readTicket = false,
+        string stage = "HUB_RX")
+    {
+        if (machine == null || !ScaleTraceJournal.Shared.Targets(machine)) return null;
+        var scale = mayCansService.Find(machine);
+        return scale?.WKv == AppKV.Hq
+            ? ScaleTraceJournal.Shared.Receive(scale.MaXuong, machine, route, Context.ConnectionId,
+                request, readTicket: readTicket, stage: stage)
+            : null;
+    }
+
     public async Task KeepAlive()
     {
         #if DEBUG
         Console.WriteLine($"[{DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")} - {Context.ConnectionId}] KeepAlive received.");
         #endif
+        var diagnostic = ScaleTraceJournal.Shared.HasActive
+            ? TraceScale(userService.GetByConnectedId(Context.ConnectionId)?.Id, "SignalR /chathub · KeepAlive")
+            : null;
+        diagnostic?.Mark("HUB_TX_START", "OK", target: "KeepAlive");
         await Clients.Caller.SendAsync("KeepAlive","KeepAlive", "OK");
+        diagnostic?.Mark("HUB_TX_DONE", target: "KeepAlive");
         await Task.CompletedTask;
     }
 }

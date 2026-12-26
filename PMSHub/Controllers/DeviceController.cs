@@ -2,6 +2,8 @@ using Dao.Repos;
 using Handlers;
 using Microsoft.AspNetCore.Mvc;
 using Newtonsoft.Json.Linq;
+using Services;
+using Vars;
 using ViewModels.Repos.Hubs.IServices;
 
 namespace PMSHub.Controllers;
@@ -16,6 +18,7 @@ public class DeviceController(
     public IActionResult PostInfo([FromBody] object data)
     {
         var errorCode = "";
+        HqTicketTrace? diagnostic = null;
 
         var result = ErrorHandler.Handle(() =>
         {
@@ -36,6 +39,10 @@ public class DeviceController(
                 throw new Exception(errorCode);
             }
 
+            if (mayCan.WKv == AppKV.Hq)
+                diagnostic = ScaleTraceJournal.Shared.Receive(mayCan.MaXuong, mayCanId, "POST /api/device/postinfo",
+                    request: jsonString);
+
             mayCan.IPAddr = ip.ToString();
 
             if (displayName != "")
@@ -48,25 +55,32 @@ public class DeviceController(
 
         if (!result.IsSuccess)
         {
+            diagnostic?.Mark("HTTP_RESULT", "HTTP 400");
             return BadRequest(new
             {
                 Status = $"Error: {DateTime.Now:yyyyMMddHHmmss}"
             });
         }
 
-        return Ok(new
-        {
-            Status = $"Data received {DateTime.Now:yyyyMMddHHmmss}"
-        });
+        var response = new { Status = $"Data received {DateTime.Now:yyyyMMddHHmmss}" };
+        diagnostic?.Mark("HTTP_RESULT", "HTTP 200", response);
+        return Ok(response);
     }
 
     [HttpPost]
     public IActionResult Heartbeat([FromBody] HeartbeatRequest request)
     {
+        HqTicketTrace? diagnostic = null;
+        if (ScaleTraceJournal.Shared.HasActive)
+        {
+            var id = request.Device.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (ScaleTraceJournal.Shared.Targets(id) && mayCansService.Find(id) is { WKv: AppKV.Hq } scale)
+                diagnostic = ScaleTraceJournal.Shared.Receive(scale.MaXuong, id, "POST /api/device/heartbeat");
+        }
         var updated = database.UpdateDeviceHeartbeat(request.Device);
-
         if (!updated)
         {
+            diagnostic?.Mark("HTTP_RESULT", "HTTP 404");
             return NotFound(new
             {
                 Status = "Device not found",
@@ -74,10 +88,8 @@ public class DeviceController(
             });
         }
 
-        return Ok(new
-        {
-            Status = "OK"
-        });
+        diagnostic?.Mark("HTTP_RESULT", "HTTP 200");
+        return Ok(new { Status = "OK" });
     }
 
     public sealed class HeartbeatRequest

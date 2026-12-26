@@ -1,0 +1,203 @@
+@page "/ChoDoiSoat"
+@inherits AuthenticatedComponent
+@rendermode InteractiveServer
+@using System.Globalization
+@using Microsoft.EntityFrameworkCore
+@using Models.Repos
+@using Models.Repos.Models
+@using Newtonsoft.Json.Linq
+@using Services
+@using Vars
+@using ViewModels.Repos.Hubs.IServices
+@inject ILoginService Login
+@inject ISessionService Session
+@inject IAttendanceAdministratorVerifier Verifier
+@inject IAttendanceMode AttendanceMode
+@inject Microsoft.Extensions.Options.IOptions<ScaleAttendanceOptions> AttendanceOptions
+
+<PageTitle>Chờ đối soát</PageTitle>
+<h3>Chờ đối soát</h3>
+@if (_message.Length > 0)
+{
+    <p role="status" class="alert alert-info">@_message</p>
+}
+@if (!HasGrant())
+{
+    <form @onsubmit="UnlockAsync" @onsubmit:preventDefault>
+        <label>Tài khoản quản trị <input autocomplete="username" maxlength="50" @bind="_user" /></label>
+        <label>Mật khẩu <input type="password" autocomplete="current-password" maxlength="1024" @bind="_password" /></label>
+        <button class="btn btn-primary" disabled="@_busy">Xác nhận</button>
+    </form>
+}
+else
+{
+    <form @onsubmit="RefreshAsync" @onsubmit:preventDefault class="mb-3">
+        <label>Ngày tiếp nhận <input type="date" @bind="_day" /></label>
+        <label>Cân
+            <select @bind="_machine">
+                <option value="">Tất cả</option>
+                @foreach (var machine in _machines) { <option value="@machine">@machine</option> }
+            </select>
+        </label>
+        <label>Loại
+            <select @bind="_type">
+                <option value="">Tất cả</option>
+                <option value="PHIEU">Phiếu cân</option>
+                <option value="CHAMCONG">Chấm công</option>
+            </select>
+        </label>
+        <button class="btn btn-outline-primary" disabled="@_busy">Lọc</button>
+    </form>
+    <label class="mb-2">Lý do bỏ qua <input maxlength="400" @bind="_reason" /></label>
+    <div class="table-responsive">
+        <table class="table table-sm">
+            <thead><tr><th>Id gốc</th><th>Cân</th><th>Loại / nguồn</th><th>Lý do</th><th>Lần cuối</th><th>Số lần</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
+            <tbody>
+            @foreach (var row in _rows)
+            {
+                <tr @key="row.Id">
+                    <td>@row.MaGoc</td><td>@row.MayCan</td><td>@row.Loai / @row.Nguon</td><td>@row.LyDo</td>
+                    <td>@row.LanCuoi.ToString("dd/MM/yyyy HH:mm:ss")</td><td>@row.SoLan</td><td>@row.TrangThai</td>
+                    <td>
+                        @if (row.TrangThai == HqReconcileStore.Pending)
+                        {
+                            @if (row.Loai == HqReconcileStore.Ticket && row.Nguon is HqReconcileStore.Http or HqReconcileStore.Wss)
+                            {
+                                <button class="btn btn-sm btn-primary" disabled="@_busy" @onclick="() => RetryAsync(row.Id)">Lưu lại</button>
+                            }
+                            <button class="btn btn-sm btn-outline-secondary" disabled="@_busy" @onclick="() => IgnoreAsync(row.Id)">Bỏ qua</button>
+                        }
+                        @if (row.Nguon == HqReconcileStore.OnlineUnknown)
+                        {
+                            <button class="btn btn-sm btn-outline-primary" disabled="@_busy" @onclick="() => CompareAsync(row.Id)">Đối chiếu ±2 phút</button>
+                        }
+                    </td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+    @if (_nearby.Count > 0)
+    {
+        <ul>@foreach (var row in _nearby) { <li>@row.Id — @row.NgayGio.ToString("dd/MM/yyyy HH:mm:ss") — @row.TrongLuong kg</li> }</ul>
+    }
+}
+
+@code {
+    private sealed record Row(long Id, string MaGoc, string MayCan, string Loai, string Nguon, string LyDo,
+        DateTime LanCuoi, int SoLan, string TrangThai);
+    private sealed record Grant(string User, string Workshop, int Administrator, DateTimeOffset Until);
+    private Grant? _grant;
+    private DateTimeOffset _retryAfter;
+    private string[] _machines = [];
+    private List<Row> _rows = [];
+    private List<HQ_PhieuCan> _nearby = [];
+    private DateTime _day = ScaleWorkshopHistory.BusinessNow().Date;
+    private string _message = "", _user = "", _password = "", _machine = "", _type = "", _reason = "";
+    private bool _busy;
+
+    private bool HasGrant() => _grant is { } grant && Login.IsUserAuthenticated() &&
+        DateTimeOffset.UtcNow < grant.Until && Session.Get("UserId") == grant.User && Session.Get("XuongId") == grant.Workshop;
+
+    private Task UnlockAsync() => RunAsync(async token =>
+    {
+        var password = _password;
+        _password = "";
+        var user = Session.Get("UserId");
+        var workshop = Session.Get("XuongId");
+        if (!Login.IsUserAuthenticated() || !int.TryParse(user, out _) || string.IsNullOrEmpty(workshop))
+            throw new ArgumentException("Vui lòng đăng nhập và chọn xưởng.");
+        if (DateTimeOffset.UtcNow < _retryAfter) throw new ArgumentException("Vui lòng chờ 2 giây rồi thử lại.");
+        _retryAfter = DateTimeOffset.UtcNow.AddSeconds(2);
+        if (_user.Trim().Length is < 1 or > 50 || password.Length is < 1 or > 1024)
+            throw new ArgumentException("Nhập tài khoản và mật khẩu quản trị.");
+        var admin = await Verifier.VerifyAsync(_user.Trim(), password, token)
+            ?? throw new ArgumentException("Sai thông tin hoặc tài khoản chưa có quyền quản trị.");
+        if (Session.Get("UserId") != user || Session.Get("XuongId") != workshop)
+            throw new UnauthorizedAccessException();
+        _grant = new(user!, workshop, admin.Id, DateTimeOffset.UtcNow.AddMinutes(30));
+        try { await LoadAsync(token); }
+        catch (UnauthorizedAccessException) { _grant = null; throw; }
+    });
+
+    private async Task<string[]> AllowedMachinesAsync()
+    {
+        if (!HasGrant()) throw new UnauthorizedAccessException();
+        var grant = _grant!;
+        var machines = await ScaleRegistryService.ListAsync(grant.Administrator, grant.Workshop);
+        if (!HasGrant()) throw new UnauthorizedAccessException();
+        return machines.Where(x => x.WKv == AppKV.Hq).Select(x => x.Id).ToArray();
+    }
+
+    private Task RefreshAsync() => RunAsync(LoadAsync);
+    private async Task LoadAsync(CancellationToken token)
+    {
+        _nearby.Clear();
+        _rows.Clear();
+        _machines = await AllowedMachinesAsync();
+        if (_machines.Length == 0) return;
+        await using var db = new dbPMScontext();
+        var start = _day.Date;
+        var end = start.AddDays(1);
+        _rows = await db.HqChoDoiSoats.AsNoTracking()
+            .Where(x => _machines.Contains(x.MayCan) && x.LanDau >= start && x.LanDau < end &&
+                (_machine == "" || x.MayCan == _machine) && (_type == "" || x.Loai == _type))
+            .OrderBy(x => x.TrangThai == HqReconcileStore.Pending ? 0 : 1).ThenByDescending(x => x.LanCuoi)
+            .Take(200).Select(x => new Row(x.Id, x.MaGoc, x.MayCan, x.Loai, x.Nguon, x.LyDo, x.LanCuoi, x.SoLan, x.TrangThai))
+            .ToListAsync(token);
+    }
+
+    private Task RetryAsync(long id) => RunAsync(async token =>
+    {
+        var allowed = await AllowedMachinesAsync();
+        await new HqReconcileStore(() => new dbPMScontext()).RetryAsync(id, allowed,
+            _grant!.Workshop, _grant.Administrator, token, AttendanceMode.Current.Enabled, AttendanceOptions.Value.MaxShiftHours);
+        await LoadAsync(token);
+        _message = "Phiếu đã được SQL xác nhận.";
+    });
+
+    private Task IgnoreAsync(long id) => RunAsync(async token =>
+    {
+        var allowed = await AllowedMachinesAsync();
+        var changed = await new HqReconcileStore(() => new dbPMScontext()).IgnoreAsync(id, allowed,
+            _grant!.Administrator, _reason, token);
+        if (changed) _reason = "";
+        await LoadAsync(token);
+        _message = changed ? "Đã đánh dấu bỏ qua." : "Dòng không còn chờ đối soát.";
+    });
+
+    private Task CompareAsync(long id) => RunAsync(async token =>
+    {
+        _nearby.Clear();
+        var allowed = await AllowedMachinesAsync();
+        var workshop = _grant!.Workshop;
+        await using var db = new dbPMScontext();
+        var row = await db.HqChoDoiSoats.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id &&
+            x.Nguon == HqReconcileStore.OnlineUnknown && allowed.Contains(x.MayCan), token)
+            ?? throw new ArgumentException("Không tìm thấy phiếu trong phạm vi đối soát.");
+        var payload = JObject.Parse(row.NoiDung);
+        var card = (string?)(payload["TheId"] ?? payload["card"]);
+        var stamp = (string?)(payload["NgayGio"] ?? payload["time"]);
+        if (string.IsNullOrEmpty(card) || !DateTime.TryParseExact(stamp, "yyyyMMddHHmmss",
+            CultureInfo.InvariantCulture, DateTimeStyles.None, out var time))
+            throw new ArgumentException("Thiếu thẻ hoặc giờ cân để đối chiếu.");
+        var from = time.AddMinutes(-2);
+        var to = time.AddMinutes(2);
+        _nearby = await db.HqPhieuCans.AsNoTracking().Where(x => x.MayCan == row.MayCan &&
+            x.MaXuong == workshop && x.TheIdNhanVien == card && x.NgayGio >= from && x.NgayGio <= to)
+            .OrderBy(x => x.NgayGio).Take(50).ToListAsync(token);
+        _message = $"Tìm thấy {_nearby.Count} phiếu trong khoảng ±2 phút.";
+    });
+
+    private async Task RunAsync(Func<CancellationToken, Task> operation)
+    {
+        if (_busy) return;
+        _busy = true;
+        _message = "";
+        try { using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15)); await operation(deadline.Token); }
+        catch (UnauthorizedAccessException) { _message = "Cần xác nhận quyền quản trị trong xưởng hiện tại."; }
+        catch (ArgumentException ex) { _message = ex.Message; }
+        catch (Exception) { _message = "Chưa hoàn tất đối soát. Kiểm tra kết nối SQL và bảng HQ_ChoDoiSoat."; }
+        finally { _busy = false; }
+    }
+}

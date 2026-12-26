@@ -24,13 +24,12 @@ public sealed class WorkshopHub(IAttendanceMode? attendanceMode = null) : Hub
         var device = db.ThietBiChamCongTaiXuongs.Find(deviceCode)
                      ?? new WorkshopDevice
                      {
-                         DeviceCode = deviceCode
+                         DeviceCode = deviceCode,
+                         WorkshopCode = workshopCode ?? "",
+                         DeviceName = string.IsNullOrWhiteSpace(deviceName) ? deviceCode : deviceName
                      };
 
-        device.WorkshopCode = workshopCode ?? "";
-        device.DeviceName = string.IsNullOrWhiteSpace(deviceName)
-            ? deviceCode
-            : deviceName;
+        // Firmware reconnects refresh connection state without replacing the Hub catalog.
 
         // Lấy IP nguồn của thiết bị từ kết nối SignalR để giao diện có thể mở trang cấu hình.
         var remoteIp = Context.GetHttpContext()?.Connection.RemoteIpAddress?.ToString();
@@ -314,7 +313,8 @@ public static class AttendanceProcessor
             thoiGian = when,
             xuong,
             thietBi = deviceCode,
-            trangThai = status
+            trangThai = status,
+            message = status
         };
     }
 

@@ -9,15 +9,35 @@ namespace PMSHub.Controllers;
 [ApiController]
 public class LoController(IMainService mainService, IMayCansService mayCansService) : ControllerBase
 {
+    private static readonly string[] LotDateFormats = ["yyyyMMdd", "yyyyMMddHHmmss"];
+
+    private static bool TryReadLotFilter(string? input, out string day, out string? machineId)
+    {
+        input ??= "";
+        var index = input.IndexOf('=', StringComparison.Ordinal);
+        var parts = index < 0 ? null : input[(index + 1)..].Split(',');
+        machineId = parts?.FirstOrDefault();
+        var value = parts?.LastOrDefault() ?? input;
+        if (DateTime.TryParseExact(value, LotDateFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+        {
+            day = date.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+            return true;
+        }
+
+        day = "";
+        return false;
+    }
+
+    private BadRequestObjectResult InvalidLotDate() =>
+        BadRequest(new { message = "Ngày tải lô không hợp lệ. Dùng yyyyMMdd hoặc yyyyMMddHHmmss." });
+
     [HttpGet]
     public IActionResult GetDs(string Ngay, int PageIndex, int PageSize)
     {
-        
-        var index = Ngay.IndexOf("=", StringComparison.Ordinal);
-        if (index == -1)
+        if (!TryReadLotFilter(Ngay, out var mNgay, out var mayCanId)) return InvalidLotDate();
+        if (mayCanId == null)
         {
-            
-            var items = mainService.VmLoHq.GetDs(Ngay, PageIndex, PageSize);
+            var items = mainService.VmLoHq.GetDs(mNgay, PageIndex, PageSize);
             var json = new
             {
                 data = items.Select(x => new
@@ -32,11 +52,6 @@ public class LoController(IMainService mainService, IMayCansService mayCansServi
             return Ok(json);
         }
 
-        var _data = Ngay.Substring(index + 1).Split(',');
-        var mayCanId = _data.FirstOrDefault() ?? "";
-        var mNgay = _data.LastOrDefault() ?? "";
-        DateTime date = new DateTime();
-        date = DateTime.ParseExact(mNgay, "yyyyMMdd", CultureInfo.InvariantCulture);
         var mayCan = mayCansService.Find(mayCanId);
         if (mayCan != null)
             
@@ -95,11 +110,10 @@ public class LoController(IMainService mainService, IMayCansService mayCansServi
     [HttpGet]
     public IActionResult Gets(string Ngay, int PageIndex, int PageSize)
     {
-        var index = Ngay.IndexOf("=", StringComparison.Ordinal);
-        if (index == -1)
+        if (!TryReadLotFilter(Ngay, out var mNgay, out var mayCanId)) return InvalidLotDate();
+        if (mayCanId == null)
         {
-            
-            var items = mainService.VmLoHq.Gets(Ngay, PageIndex, PageSize);
+            var items = mainService.VmLoHq.Gets(mNgay, PageIndex, PageSize);
             var json = new
             {
                 data = items.Select(x => new
@@ -114,11 +128,6 @@ public class LoController(IMainService mainService, IMayCansService mayCansServi
             return Ok(json);
         }
 
-        var _data = Ngay.Substring(index + 1).Split(',');
-        var mayCanId = _data.FirstOrDefault() ?? "";
-        var mNgay = _data.LastOrDefault() ?? "";
-        DateTime date = new DateTime();
-        date = DateTime.ParseExact(mNgay, "yyyyMMdd", CultureInfo.InvariantCulture);
         var mayCan = mayCansService.Find(mayCanId);
         if (mayCan != null)
             
@@ -269,12 +278,10 @@ public class LoController(IMainService mainService, IMayCansService mayCansServi
     [HttpGet]
     public IActionResult GetUs(string Ngay, int PageIndex, int PageSize)
     {
-       
-        var index = Ngay.IndexOf("=", StringComparison.Ordinal);
-        if (index == -1)
+        if (!TryReadLotFilter(Ngay, out var mNgay, out var mayCanId)) return InvalidLotDate();
+        if (mayCanId == null)
         {
-            
-            var items = mainService.VmLoHq.GetUs(Ngay, PageIndex, PageSize);
+            var items = mainService.VmLoHq.GetUs(mNgay, PageIndex, PageSize);
             var json = new
             {
                 data = items.Select(x => new
@@ -289,11 +296,6 @@ public class LoController(IMainService mainService, IMayCansService mayCansServi
             return Ok(json);
         }
 
-        var _data = Ngay.Substring(index + 1).Split(',');
-        var mayCanId = _data.FirstOrDefault() ?? "";
-        var mNgay = _data.LastOrDefault() ?? "";
-        DateTime date = new DateTime();
-        date = DateTime.ParseExact(mNgay, "yyyyMMdd", CultureInfo.InvariantCulture);
         var mayCan = mayCansService.Find(mayCanId);
         if (mayCan != null)
             

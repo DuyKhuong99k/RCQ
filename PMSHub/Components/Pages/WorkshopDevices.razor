@@ -13,7 +13,10 @@
 <div class="workshop-page">
     <div class="workshop-heading">
         <div><h1>Máy chấm công tại xưởng</h1><div class="workshop-summary">Tổng máy: <b>@Devices.Count</b><span class="summary-online">Đang bật: <b>@Devices.Count(x => x.IsOnline)</b></span><span class="summary-offline">Đang tắt: <b>@Devices.Count(x => !x.IsOnline)</b></span></div></div>
-        <button class="e-btn e-primary" @onclick="LoadAsync">Tải lại</button>
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+            <button class="e-btn e-primary" @onclick="LoadAsync">Tải lại</button>
+            <WorkshopDeviceRegistryMenu OnSaved="ReloadRegistryAsync" />
+        </div>
     </div>
     <PMSHub.Components.Shared.AttendanceModePanel />
     @if (Devices.Count == 0)
@@ -59,6 +62,12 @@
  private List<WorkshopDevice> Devices{get;set;}=new(); private List<WorkshopAttendance> Attendance{get;set;}=new(); private WorkshopDevice? SettingsDevice; private WorkshopDevice? DetailDevice; private readonly CancellationTokenSource refreshCancellation=new();
  protected override async Task OnInitializedAsync(){await LoadAsync();_=RefreshLoopAsync();}
  private List<WorkshopAttendance> TodayAttendance { get; set; } = new();
+ private async Task ReloadRegistryAsync()
+ {
+     await LoadAsync();
+     if (SettingsDevice != null) SettingsDevice = Devices.FirstOrDefault(x => x.DeviceCode == SettingsDevice.DeviceCode);
+     if (DetailDevice != null) DetailDevice = Devices.FirstOrDefault(x => x.DeviceCode == DetailDevice.DeviceCode);
+ }
  private Task LoadAsync()
  {
      using var db = new dbPMScontext();

@@ -14,6 +14,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using System.Data.Common;
 using Models.Repos;
 using Models.Repos.Models;
 using Newtonsoft.Json.Linq;
@@ -229,16 +231,29 @@ if (args.Contains("--sql-localdb"))
         }
         var second=Send(Payload("20261022154146"));
         Check(Status(second)==200 && schema.Set<HQ_PhieuCan>().Count()==2,"Hai phiếu trong ảnh cách 47s đều lưu được");
-        Check(Status(Send(Payload("20261022154150")))==400 && schema.Set<HQ_PhieuCan>().Count()==2,
-            "Giữ chính sách offline: khác Id nhưng cùng payload dưới 30s bị chặn");
+        var closeFirst = Payload("20261023080159"); closeFirst["TrongLuongNhan"] = 0.180m;
+        var closeSecond = Payload("20261023080213"); closeSecond["TrongLuongNhan"] = 0.180m;
+        Check(Status(Send(closeFirst)) == 200 && Status(Send(closeSecond, true)) == 200,
+            "Hai lượt thật cùng cân/thẻ, cùng 0,180 kg cách 14 giây đều trả HTTP 200");
+        var closeFirstId = (string)closeFirst["Id"]!;
+        var closeSecondId = (string)closeSecond["Id"]!;
+        var closeRows = schema.Set<HQ_PhieuCan>().AsNoTracking()
+            .Where(x => x.Id == closeFirstId || x.Id == closeSecondId).ToList();
+        Check(closeRows.Count == 2 && closeRows.Sum(x => x.TrongLuong) == 0.360m,
+            "Hai Id được lưu đủ và tổng SQL là 0,360 kg");
+        var replayClose = Send(closeSecond, true);
+        Check(Status(replayClose) == 200 && (bool?)Body(replayClose)["duplicated"] == true &&
+            schema.Set<HQ_PhieuCan>().Count(x => x.Id == closeSecondId) == 1,
+            "Gửi lại Id thứ hai không tạo thêm bản ghi");
 
         var races=await Task.WhenAll(Enumerable.Range(0,8).Select(_=>Task.Run(()=>Send(Payload("20261022154300")))));
         Check(races.All(x=>Status(x)==200) && races.Count(x=>(bool?)Body(x)["duplicated"]==false)==1,
             "Tám HTTP request cùng Id đồng thời: một INSERT, mọi retry hợp lệ HTTP 200");
         Check(schema.Set<HQ_PhieuCan>().Count(x=>x.Id=="7779520.20261022154300")==1,"SQL chỉ một dòng sau đua HTTP");
         var closeIds=await Task.WhenAll(new[]{"20261022154400","20261022154401"}.Select(t=>Task.Run(()=>Send(Payload(t)))));
-        Check(closeIds.Count(x=>Status(x)==200)==1 && closeIds.Count(x=>Status(x)==400)==1,
-            "Khóa thẻ giữ luật offline chống trùng xuyên hai Id đồng thời");
+        Check(closeIds.All(x=>Status(x)==200 && (bool?)Body(x)["duplicated"]==false) &&
+            schema.Set<HQ_PhieuCan>().Count(x=>x.Id=="7779520.20261022154400" || x.Id=="7779520.20261022154401")==2,
+            "Hai Id khác nhau gửi đồng thời, cùng nội dung, đều được lưu");
 
         machine.MaXuong="1";
         uiFails=true;
@@ -327,6 +342,53 @@ if (args.Contains("--sql-localdb"))
         await HqOnlineUi.WhenIdleAsync(machine).WaitAsync(TimeSpan.FromSeconds(3));
         Check(replayReply.Item1 && JsonConvert.DeserializeObject<DataLiteRes>(replayReply.Item2)!.TongSoRoCan==1 && uiAdds==addsBeforeReplay,
             "CommitLite retry sau mất cấu hình/cache vẫn xác nhận tổng đúng, không thêm UI/phiếu");
+
+        allowCache = true;
+        machine.MaLo = "ROUTE_LO"; machine.MaSize = "20X20";
+        machine.MaThanhPham = "PERF"; machine.MaLoaiNguyenLieu = "DuaLUOI";
+        async Task VerifyCommitFailureAsync(int seconds, string fault, string expected, int rows, int newUi)
+        {
+            var stamp = routeTime.AddSeconds(seconds).ToString("yyyyMMddHHmmss");
+            var request = new DataLite { Id = machine.Id + "." + stamp, NgayGio = stamp, TheId = "ROUTE_CARD", TrongLuong = 1.4m, Stated = "ST" };
+            var calls = 0;
+            var unreachable = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connection)
+            {
+                DataSource = @"(localdb)\RCQ_NoSuchInstance_" + Guid.NewGuid().ToString("N"),
+                ConnectTimeout = 2, ConnectRetryCount = 0
+            }.ConnectionString;
+            var routeWithFault = new TestCommit(machines, cachedMain, () =>
+            {
+                calls++;
+                if (fault == "unavailable") return new TestDb(unreachable, schema.Model);
+                IInterceptor[] interceptors = calls == 1 ? fault switch
+                {
+                    "before" => [new CommitFault(false)],
+                    "after" => [new CommitFault(true)],
+                    _ => [new ConnectionFault()]
+                } : [];
+                return new TestDb(connection, schema.Model, interceptors);
+            });
+            await using var locker = new TestDb(connection, schema.Model);
+            await using var heldLock = fault == "blocked" ? await locker.Database.BeginTransactionAsync() : null;
+            if (heldLock != null)
+            {
+                var resource = "HQWeightBackup:" + request.Id;
+                await locker.Database.ExecuteSqlInterpolatedAsync($@"EXEC sys.sp_getapplock
+                    @Resource={resource}, @LockMode='Exclusive', @LockOwner='Transaction', @LockTimeout=1000;");
+            }
+            var beforeUi = uiAdds;
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            var reply = await routeWithFault.CommitLite(JsonConvert.SerializeObject(request), new ClientInfo { Id = machine.Id }, "LITE");
+            await HqOnlineUi.WhenIdleAsync(machine).WaitAsync(TimeSpan.FromSeconds(3));
+            Check((string?)JObject.Parse(reply.Item2)["SaveStatus"] == expected &&
+                await schema.Set<HQ_PhieuCan>().CountAsync(x => x.Id == request.Id) == rows &&
+                uiAdds - beforeUi == newUi && calls >= 2 && started.Elapsed < TimeSpan.FromSeconds(11),
+                "Xác minh COMMIT " + fault + " → " + expected + ", đúng số dòng và cập nhật UI");
+        }
+        await VerifyCommitFailureAsync(1, "after", "SAVED", 1, 1);
+        await VerifyCommitFailureAsync(2, "before", "NOT_SAVED", 0, 0);
+        await VerifyCommitFailureAsync(3, "blocked", "UNKNOWN", 0, 0);
+        await VerifyCommitFailureAsync(4, "unavailable", "UNKNOWN", 0, 0);
 
         schema.Add(new MayCan { Id = "7779520", DisplayName = "CSV TEST", WKv = AppKV.Hq, MaXuong = "1",
             SCode = "", Par1 = "", Par2 = "", Par3 = "", Par4 = "" });
@@ -496,6 +558,47 @@ if (args.Contains("--sql-localdb"))
             "12 cân nhận phản hồi HTTP qua localhost, tất cả Id đã được SQL ghi");
         Console.WriteLine($"HTTP ACK LOOPBACK: 12/12, fastest={measurements.Min(x=>x.Ms):F2}ms slowest={measurements.Max(x=>x.Ms):F2}ms (cold HTTP route, not IIS).");
         await web.StopAsync();
+
+        // These two legacy endpoints create their own contexts. Pin the connection to the
+        // same disposable LocalDB fixture for this block; never load deploy settings.
+        var previousConnection = AppViewModels.Base.Ins.ConnectionString2;
+        try
+        {
+            AppViewModels.Base.Ins.ConnectionString2 = connection;
+            var vmLo = (ViewModels.Repos.HQ.HQ_LoViewModel)RuntimeHelpers.GetUninitializedObject(typeof(ViewModels.Repos.HQ.HQ_LoViewModel));
+            var vmApp = (AppViewModels.AppViewModel)RuntimeHelpers.GetUninitializedObject(typeof(AppViewModels.AppViewModel));
+            vmApp.LoKv = AppKV.Hq;
+            var lotMain = Proxy<IMainService>((method, _) => method.Name switch
+            {
+                "get_VmLoHq" => vmLo, "get_VmApp" => vmApp, _ => throw new Exception(method.Name)
+            });
+            var lotController = new LoController(lotMain, machines);
+            var at = new DateTime(2000, 1, 1, 3, 0, 0);
+            schema.AddRange(
+                new HQ_Lo { Id = "TEST-LOT", MNgay = at },
+                new HQ_Lo { Id = "OLD-LOT", MNgay = at.AddDays(-1) },
+                new HQ_Lo_D { LoId = "TEST-LOT", MNgay = at },
+                new HQ_Lo_U { LoId = "TEST-LOT", MNgay = at });
+            await schema.SaveChangesAsync();
+            foreach (var action in new Func<string, int, int, IActionResult>[] { lotController.Gets, lotController.GetDs, lotController.GetUs })
+            {
+                foreach (var input in new[] { "20000101", "20000101000000", "machine=7779520,20000101000000", "machine=7779520,20000101235959" })
+                {
+                    var response = action(input, 1, 10);
+                    // Materialize the response so the mapping (not just status) is checked.
+                    Check(response is OkObjectResult ok && JObject.FromObject(ok.Value!).SelectToken("data[0].Id")?.Value<string>() == "TEST-LOT" &&
+                        JObject.FromObject(ok.Value!).Value<int>("total") == 1, "Tải lô giữ bộ lọc ngày: " + action.Method.Name + " " + input);
+                }
+                Check(action("machine=7779520,20000230000000", 1, 10) is BadRequestObjectResult &&
+                    action("20000101240000", 1, 10) is BadRequestObjectResult,
+                    "Ngày hoặc giờ không hợp lệ trả HTTP 400: " + action.Method.Name);
+                Check(action("machine=UNKNOWN,20000101000000", 1, 10) is NotFoundObjectResult,
+                    "Cân không tồn tại vẫn trả HTTP 404: " + action.Method.Name);
+            }
+            checks += await WorkshopAttendanceChecks.RunAsync(schema);
+            checks += await WorkshopDeviceRegistryChecks.RunAsync(schema, () => new TestDb(connection, schema.Model));
+        }
+        finally { AppViewModels.Base.Ins.ConnectionString2 = previousConnection; }
     }
     finally { schema.Database.EnsureDeleted(); }
 }
@@ -517,15 +620,38 @@ sealed class TestController(IMayCansService machines,IMainService main,Func<dbPM
 sealed class SchemaDb(string connection):DbContext
 {
     protected override void OnConfiguring(DbContextOptionsBuilder b)=>b.UseSqlServer(connection);
-    protected override void OnModelCreating(ModelBuilder m) {m.Entity<HQ_PhieuCan>();m.Entity<LichSuXuongMayCan>();m.Entity<CheckInOut>();m.Entity<ScaleAttendanceScan>();m.Entity<MayCan>();m.Entity<HQ_LoaiNguyenLieu>();}
+    protected override void OnModelCreating(ModelBuilder m)
+    {
+        m.Entity<HQ_PhieuCan>(); m.Entity<LichSuXuongMayCan>(); m.Entity<CheckInOut>();
+        m.Entity<ScaleAttendanceScan>(); m.Entity<MayCan>(); m.Entity<HQ_LoaiNguyenLieu>();
+        m.Entity<HQ_Lo>(); m.Entity<HQ_Lo_D>(); m.Entity<HQ_Lo_U>();
+        m.Entity<TheTu>(); m.Entity<NhanVienDaiThanh>(); m.Entity<WorkshopAttendance>();
+        m.Entity<WorkshopDevice>(); m.Entity<XiNghiep>(); m.Entity<NguoiDung>();
+    }
 }
 sealed class TestCommit(IMayCansService machines,IMainService main,Func<dbPMScontext> factory)
     :CommitService(machines,null!,main,Options.Create(new ScaleAttendanceOptions()))
 {
     protected override dbPMScontext CreateHqOnlineDb()=>factory();
 }
-sealed class TestDb(string connection,IModel model):dbPMScontext(
-    new DbContextOptionsBuilder<dbPMScontext>().UseSqlServer(connection).UseModel(model).Options)
+sealed class TestDb(string connection,IModel model, params IInterceptor[] interceptors):dbPMScontext(
+    new DbContextOptionsBuilder<dbPMScontext>().UseSqlServer(connection).UseModel(model).AddInterceptors(interceptors).Options)
 {
     protected override void OnConfiguring(DbContextOptionsBuilder b) { }
+}
+sealed class CommitFault(bool after) : DbTransactionInterceptor
+{
+    public override ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction,
+        TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default) =>
+        after ? ValueTask.FromResult(result) : throw new OperationCanceledException("test: before commit");
+
+    public override Task TransactionCommittedAsync(DbTransaction transaction,
+        TransactionEndEventData eventData, CancellationToken cancellationToken = default) =>
+        after ? throw new OperationCanceledException("test: after commit") : Task.CompletedTask;
+}
+sealed class ConnectionFault : DbConnectionInterceptor
+{
+    public override ValueTask<InterceptionResult> ConnectionOpeningAsync(DbConnection connection,
+        ConnectionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default) =>
+        throw new OperationCanceledException("test: cannot open SQL connection");
 }

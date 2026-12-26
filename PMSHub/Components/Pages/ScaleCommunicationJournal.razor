@@ -1,0 +1,397 @@
+@page "/NhatKyGiaoTiepCan"
+@inherits AuthenticatedComponent
+@rendermode InteractiveServer
+@implements IDisposable
+@using Models.Repos.Models
+@using Services
+@using Vars
+@using ViewModels.Repos.Hubs.IServices
+@inject ILoginService Login
+@inject ISessionService Session
+@inject IMayCansService Machines
+@inject IAttendanceAdministratorVerifier Verifier
+
+<PageTitle>Nhật ký giao tiếp cân — PMSHub</PageTitle>
+<h3>Nhật ký giao tiếp cân</h3>
+
+@if (!string.IsNullOrEmpty(_message))
+{
+    <p class="alert @(_error ? "alert-danger" : "alert-info")" role="status">@_message</p>
+}
+
+@if (_grant == null)
+{
+    <section class="card mb-3" aria-label="Xác nhận quản trị">
+        <div class="card-body">
+            <p>Xác nhận tài khoản quản trị Hub để bật trace và xem nhật ký của xưởng hiện tại.</p>
+            <form @onsubmit="UnlockAsync" @onsubmit:preventDefault class="row g-3 align-items-end">
+                <div class="col-md-4">
+                    <label class="form-label" for="trace-user">Tài khoản quản trị</label>
+                    <input id="trace-user" class="form-control" autocomplete="username" maxlength="50" @bind="_username" />
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label" for="trace-password">Mật khẩu</label>
+                    <input id="trace-password" class="form-control" type="password" autocomplete="current-password" maxlength="1024" @bind="_password" />
+                </div>
+                <div class="col-md-auto">
+                    <button class="btn btn-primary" disabled="@_busy">Xác nhận</button>
+                </div>
+            </form>
+        </div>
+    </section>
+}
+else
+{
+    <section class="card mb-3" aria-label="Điều khiển trace">
+        <div class="card-body">
+            @if (_status != null)
+            {
+                <p role="status">
+                    <strong>Đang ghi @ModeLabel(_status.Mode) cho @(_status.Machine == null ? "tất cả cân HQ của xưởng" : $"cân {_status.Machine}")</strong>
+                    đến @VietnamTime(_status.EndsUtc). Sự kiện bị bỏ do đầy bộ đệm: @_status.Dropped.
+                </p>
+                <button type="button" class="btn btn-outline-danger" @onclick="Stop">Dừng phiên trace</button>
+            }
+            else
+            {
+                <p><strong>Xưởng @_grant.Workshop</strong> · Chưa có phiên trace đang chạy cho xưởng.</p>
+                <div class="row g-3 align-items-end">
+                    <div class="col-md-4">
+                        <label for="trace-scale" class="form-label">Cân cần theo dõi</label>
+                        <select id="trace-scale" class="form-select" @bind="_machine">
+                            <option value="">Chọn mã cân</option>
+                            <option value="*">Tất cả cân HQ của xưởng</option>
+                            @foreach (var scale in _machines)
+                            {
+                                <option value="@scale.Id">@scale.Id — @scale.DisplayName</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="col-md-3">
+                        <label for="trace-mode" class="form-label">Chế độ</label>
+                        <select id="trace-mode" class="form-select" @bind="_mode">
+                            <option value="@ScaleTraceMode.Timing">Thời gian</option>
+                            <option value="@ScaleTraceMode.Json">Thời gian và JSON</option>
+                        </select>
+                    </div>
+                    <div class="col-md-2">
+                        <label for="trace-duration" class="form-label">Số phút</label>
+                        <input id="trace-duration" type="number" class="form-control" min="1" max="60" @bind="_minutes" />
+                    </div>
+                    <div class="col-md-auto">
+                        <button type="button" class="btn btn-primary" @onclick="Start">Bật trace</button>
+                    </div>
+                </div>
+            }
+        </div>
+    </section>
+
+    <section class="card" aria-label="Tra cứu sự kiện">
+        <div class="card-body">
+            <div class="row g-3 align-items-end mb-3">
+                <div class="col-lg-2">
+                    <label for="trace-filter-machine" class="form-label">Mã cân</label>
+                    <select id="trace-filter-machine" class="form-select" @bind="_filterMachine">
+                        <option value="">Tất cả cân của xưởng</option>
+                        @foreach (var scale in _machines)
+                        {
+                            <option value="@scale.Id">@scale.Id</option>
+                        }
+                    </select>
+                </div>
+                <div class="col-lg-2">
+                    <label for="trace-ticket" class="form-label">Id phiếu</label>
+                    <input id="trace-ticket" class="form-control" maxlength="100" @bind="_ticket" />
+                </div>
+                <div class="col-lg-2">
+                    <label for="trace-from" class="form-label">Từ giờ (VN)</label>
+                    <InputDate id="trace-from" Type="InputDateType.DateTimeLocal" class="form-control" @bind-Value="_from" />
+                </div>
+                <div class="col-lg-2">
+                    <label for="trace-to" class="form-label">Đến giờ (VN)</label>
+                    <InputDate id="trace-to" Type="InputDateType.DateTimeLocal" class="form-control" @bind-Value="_to" />
+                </div>
+                <div class="col-lg-2">
+                    <label for="trace-direction" class="form-label">Chiều giao tiếp</label>
+                    <select id="trace-direction" class="form-select" @bind="_direction">
+                        <option value="">Tất cả</option>
+                        <option value="@ScaleTraceDirection.Inbound">Cân → Hub</option>
+                        <option value="@ScaleTraceDirection.Outbound">Hub → cân</option>
+                        <option value="@ScaleTraceDirection.Processing">Xử lý tại Hub</option>
+                    </select>
+                </div>
+                <div class="col-lg-auto">
+                    <button type="button" class="btn btn-outline-primary" @onclick="Search">Tra cứu</button>
+                </div>
+                <div class="col-lg-auto form-check mb-2 ms-2">
+                    <input id="trace-auto" type="checkbox" class="form-check-input" @bind="_auto" />
+                    <label for="trace-auto" class="form-check-label">Tự làm mới</label>
+                </div>
+            </div>
+            <p class="text-muted small">
+                Nhật ký giữ @ScaleTraceJournal.HistoryLimit mốc gần nhất trong RAM, kể từ khi bật trace.
+                Giờ gửi xong là mốc phía Hub. Chọn <strong>Thời gian và JSON</strong> để xem nội dung gói phiếu cân.
+            </p>
+            @if (_page.Total == 0)
+            {
+                <p class="mb-0">Chưa có sự kiện khớp bộ lọc.</p>
+            }
+            else
+            {
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                    <span>@_page.Tickets phiếu · @_page.Total mốc phù hợp · Trang @_page.Number/@_page.Count</span>
+                    <div class="btn-group btn-group-sm" role="group" aria-label="Trang nhật ký">
+                        <button type="button" class="btn btn-outline-secondary" disabled="@(_page.Number == 1)" @onclick="() => ChangePage(1)">Mới nhất</button>
+                        <button type="button" class="btn btn-outline-secondary" disabled="@(_page.Number == 1)" @onclick="() => ChangePage(_page.Number - 1)">Trước</button>
+                        <button type="button" class="btn btn-outline-secondary" disabled="@(_page.Number == _page.Count)" @onclick="() => ChangePage(_page.Number + 1)">Sau</button>
+                    </div>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle">
+                        <thead><tr><th>Giờ VN</th><th>Cân / Id phiếu</th><th>API hoặc lệnh</th><th>Chiều / mốc</th><th class="text-end">ms</th><th>Kết quả</th></tr></thead>
+                        <tbody>
+                            @foreach (var row in _page.Rows)
+                            {
+                                <tr @key="row">
+                                    <td class="text-nowrap">@VietnamTime(row.AtUtc)</td>
+                                    <td><div>@row.Machine</div><code>@row.TicketId</code></td>
+                                    <td>
+                                        <div>@row.Route</div>
+                                        @if (row.Target != null)
+                                        {
+                                            <code>@row.Target</code>
+                                        }
+                                        <details class="small">
+                                            <summary>Lượt @(row.Attempt.ToString("N")[..8])</summary>
+                                            <code>@row.Attempt</code>
+                                            @if (row.Connection != null)
+                                            {
+                                                <div>Phiên <code>@row.Connection</code></div>
+                                            }
+                                        </details>
+                                    </td>
+                                    <td><div>@DirectionLabel(row.Direction)</div><code>@row.Stage</code></td>
+                                    <td class="text-end">@row.ElapsedMs.ToString("0.00")</td>
+                                    <td>
+                                        @row.Detail
+                                        @if (row.Json != null)
+                                        {
+                                            <details>
+                                                <summary>@(row.Direction == ScaleTraceDirection.Outbound ? "Xem JSON Hub gửi" : "Xem JSON cân gửi")</summary>
+                                                <pre class="small mb-0 text-wrap">@row.Json</pre>
+                                            </details>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </div>
+    </section>
+}
+
+@code {
+    private sealed record Grant(int User, string Workshop, DateTimeOffset Expires);
+    private static readonly TimeSpan VietnamOffset = TimeSpan.FromHours(7);
+    private readonly ScaleTraceJournal _journal = ScaleTraceJournal.Shared;
+    private PeriodicTimer? _timer;
+    private Grant? _grant;
+    private IReadOnlyList<MayCan> _machines = [];
+    private ScaleTraceStatus? _status;
+    private ScaleTracePage _page = new([], 0, 0, 1, 1);
+    private ScaleTraceDirection? _direction;
+    private string _username = "", _password = "", _machine = "", _filterMachine = "", _ticket = "", _message = "";
+    private ScaleTraceMode _mode = ScaleTraceMode.Timing;
+    private int _minutes = 10;
+    private bool _busy, _error, _auto = true, _disposed;
+    private DateTime? _from, _to;
+    private DateTimeOffset _retryAfter;
+
+    protected override Task OnAuthenticatedAsync()
+    {
+        _timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
+        _ = RefreshPeriodicallyAsync(_timer);
+        return Task.CompletedTask;
+    }
+
+    private async Task UnlockAsync()
+    {
+        if (_busy || _disposed) return;
+        _message = "";
+        var password = _password;
+        _password = "";
+        if (!CurrentSession(out var user, out var workshop))
+        {
+            Message("Vui lòng đăng nhập và chọn xưởng.", true);
+            return;
+        }
+        if (DateTimeOffset.UtcNow < _retryAfter)
+        {
+            Message("Vui lòng chờ 2 giây rồi thử lại.", true);
+            return;
+        }
+        if (_username.Trim().Length is < 1 or > 50 || password.Length is < 1 or > 1024)
+        {
+            Message("Nhập tài khoản và mật khẩu quản trị.", true);
+            return;
+        }
+
+        _busy = true;
+        _retryAfter = DateTimeOffset.UtcNow.AddSeconds(2);
+        try
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var admin = await Verifier.VerifyAsync(_username.Trim(), password, deadline.Token);
+            if (admin == null)
+            {
+                Message("Sai thông tin hoặc tài khoản chưa có quyền quản trị.", true);
+                return;
+            }
+            var machines = await ScaleRegistryService.ListAsync(admin.Id, workshop);
+            if (_disposed || !CurrentSession(out var current, out var currentWorkshop) ||
+                current != user || currentWorkshop != workshop)
+                return;
+            _machines = machines;
+            _grant = new(user, workshop, DateTimeOffset.UtcNow.AddMinutes(30));
+            Search();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            Message("Tài khoản quản trị chưa có quyền ở xưởng hiện tại.", true);
+        }
+        catch (Exception)
+        {
+            Message("Không xác nhận được quyền quản trị. Kiểm tra kết nối SQL.", true);
+        }
+        finally { _busy = false; }
+    }
+
+    private void Start()
+    {
+        if (!HasGrant()) return;
+        var workshop = _grant!.Workshop;
+        var all = _machine == "*";
+        if (all ? _machines.Count == 0 :
+            !_machines.Any(x => x.Id == _machine) || Machines.Find(_machine) is not { WKv: AppKV.Hq } scale ||
+            scale.MaXuong != workshop)
+        {
+            Message("Chọn cân HQ đã đăng ký ở xưởng hiện tại.", true);
+            return;
+        }
+        try
+        {
+            _status = _journal.Start(workshop, all ? null : _machine, _mode, _minutes);
+            _filterMachine = all ? "" : _machine;
+            _ticket = "";
+            _direction = null;
+            _from = _to = null;
+            Search();
+            Message("Đã bật trace.", false);
+        }
+        catch (ArgumentException ex) { Message(ex.Message, true); }
+        catch (InvalidOperationException ex) { Message(ex.Message, true); }
+    }
+
+    private void Stop()
+    {
+        if (!HasGrant() || _status == null) return;
+        var stopped = _journal.Stop(_grant!.Workshop, _status.Id);
+        Search();
+        Message(stopped ? "Đã dừng trace. Các mốc đã thu vẫn tra được." : "Phiên trace đã kết thúc.", false);
+    }
+
+    private void Search()
+    {
+        if (!HasGrant()) return;
+        _message = "";
+        if (_from > _to)
+        {
+            Message("Giờ bắt đầu phải trước hoặc bằng giờ kết thúc.", true);
+            return;
+        }
+        Refresh(1);
+    }
+
+    private void ChangePage(int page)
+    {
+        if (HasGrant()) Refresh(page);
+    }
+
+    private void Refresh(int page)
+    {
+        var workshop = _grant!.Workshop;
+        _status = _journal.Status(workshop);
+        if (_from <= _to || _from == null || _to == null)
+            _page = _journal.Search(workshop, _filterMachine, _ticket.Trim(),
+                ToVietnamOffset(_from), ToVietnamOffset(_to), _direction, page);
+    }
+
+    private async Task RefreshPeriodicallyAsync(PeriodicTimer timer)
+    {
+        while (await timer.WaitForNextTickAsync())
+        {
+            if (_disposed) return;
+            try
+            {
+                await InvokeAsync(() =>
+                {
+                    if (_grant == null || _disposed) return;
+                    if (HasGrant())
+                    {
+                        _status = _journal.Status(_grant!.Workshop);
+                        if (_auto && _page.Number == 1) Refresh(1);
+                    }
+                    StateHasChanged();
+                });
+            }
+            catch (ObjectDisposedException) { return; }
+        }
+    }
+
+    private bool CurrentSession(out int user, out string workshop)
+    {
+        workshop = Session.Get("XuongId") ?? "";
+        user = 0;
+        return Login.IsUserAuthenticated() && workshop != "" && int.TryParse(Session.Get("UserId"), out user);
+    }
+
+    private bool HasGrant()
+    {
+        if (_grant is { } grant && DateTimeOffset.UtcNow < grant.Expires &&
+            CurrentSession(out var user, out var workshop) && grant.User == user && grant.Workshop == workshop)
+            return true;
+        _grant = null;
+        _page = new([], 0, 0, 1, 1);
+        _status = null;
+        _machines = [];
+        Message("Phiên xác nhận đã hết hạn hoặc xưởng đã thay đổi.", true);
+        return false;
+    }
+
+    private void Message(string message, bool error)
+    {
+        _message = message;
+        _error = error;
+    }
+
+    private static string DirectionLabel(ScaleTraceDirection value) => value switch
+    {
+        ScaleTraceDirection.Inbound => "Cân → Hub",
+        ScaleTraceDirection.Outbound => "Hub → cân",
+        _ => "Xử lý tại Hub"
+    };
+
+    private static string ModeLabel(ScaleTraceMode mode) => mode == ScaleTraceMode.Json ? "JSON" : "thời gian";
+    private static string VietnamTime(DateTimeOffset value) => value.ToOffset(VietnamOffset).ToString("dd/MM HH:mm:ss.fff");
+    private static DateTimeOffset? ToVietnamOffset(DateTime? value) => value is { } time
+        ? new(DateTime.SpecifyKind(time, DateTimeKind.Unspecified), VietnamOffset) : null;
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _timer?.Dispose();
+    }
+}
+

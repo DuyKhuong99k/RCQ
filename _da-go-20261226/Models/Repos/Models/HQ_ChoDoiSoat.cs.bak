@@ -1,0 +1,25 @@
+using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
+using Microsoft.EntityFrameworkCore;
+
+namespace Models.Repos.Models;
+
+[Table("HQ_ChoDoiSoat")]
+[Index(nameof(Loai), nameof(MaGoc), nameof(Hash), IsUnique = true)]
+public sealed class HQ_ChoDoiSoat
+{
+    public long Id { get; set; }
+    [Column(TypeName = "varchar(20)")] public string Loai { get; set; } = "";
+    [Column(TypeName = "varchar(100)")] public string MaGoc { get; set; } = "";
+    [Column(TypeName = "varchar(50)")] public string MayCan { get; set; } = "";
+    [Column(TypeName = "varchar(30)")] public string Nguon { get; set; } = "";
+    public string NoiDung { get; set; } = "";
+    [Column(TypeName = "char(64)")] public string Hash { get; set; } = "";
+    [MaxLength(400)] public string LyDo { get; set; } = "";
+    public DateTime LanDau { get; set; }
+    public DateTime LanCuoi { get; set; }
+    public int SoLan { get; set; }
+    [Column(TypeName = "varchar(20)")] public string TrangThai { get; set; } = "";
+    public int? NguoiXuLy { get; set; }
+    [MaxLength(400)] public string? GhiChu { get; set; }
+}

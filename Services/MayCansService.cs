@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Threading;
@@ -588,6 +588,26 @@ public partial class MayCansService : ObservableObject, IMayCansService, IHqFirm
     }
 
 
+    private async Task SendHqSelectionCommandAsync(MayCan item, string target, string field, params object?[] arguments)
+    {
+        var connection = item.ConnectionId ?? "";
+        var diagnostic = ScaleTraceJournal.Shared.Targets(item.Id)
+            ? ScaleTraceJournal.Shared.Receive(item.MaXuong, item.Id, "SignalR /chathub", connection,
+                stage: "HUB_TX_START", target: target,
+                detail: arguments[0] is string { Length: <= 150 } value ? $"{field}={value}" : field)
+            : null;
+        try
+        {
+            await hubContext.Clients.Client(connection).SendCoreAsync(target, arguments);
+            diagnostic?.Mark("HUB_TX_DONE", target: target);
+        }
+        catch (Exception ex)
+        {
+            diagnostic?.Mark("HUB_TX_ERROR", ex.GetType().Name, target: target);
+            throw;
+        }
+    }
+
     public async Task<bool> CommandSetLo(string id, string maLo)
     {
         var rl = false;
@@ -597,7 +617,7 @@ public partial class MayCansService : ObservableObject, IMayCansService, IHqFirm
             if (item.WKv == AppKV.Hq)
             {
                 await HqScaleSelection.SendChangeAsync(item, nameof(MayCan.MaLo), maLo,
-                    () => hubContext.Clients.Client(item.ConnectionId ?? "").SendAsync("SETLO", maLo));
+                    () => SendHqSelectionCommandAsync(item, "SETLO", nameof(MayCan.MaLo), maLo));
                 return true;
             }
             try
@@ -1055,9 +1075,9 @@ public partial class MayCansService : ObservableObject, IMayCansService, IHqFirm
                 await HqScaleSelection.SendChangeAsync(item, nameof(MayCan.MaThanhPham), thanhPhamId, async () =>
                 {
                     if (item.MType == "DESKTOP")
-                        await hubContext.Clients.Client(item.ConnectionId ?? "").SendAsync("SETTHANHPHAM", thanhPhamId);
+                        await SendHqSelectionCommandAsync(item, "SETTHANHPHAM", nameof(MayCan.MaThanhPham), thanhPhamId);
                     else if (item.MType == "BOARD")
-                        await hubContext.Clients.Client(item.ConnectionId ?? "").SendAsync("SETTHANHPHAM", thanhPhamId, thanhPhamName);
+                        await SendHqSelectionCommandAsync(item, "SETTHANHPHAM", nameof(MayCan.MaThanhPham), thanhPhamId, thanhPhamName);
                     else throw new InvalidOperationException("Loại cân chưa hỗ trợ Set thành phẩm.");
                 });
                 return true;
@@ -1170,9 +1190,9 @@ public partial class MayCansService : ObservableObject, IMayCansService, IHqFirm
                 await HqScaleSelection.SendChangeAsync(item, nameof(MayCan.MaLoaiNguyenLieu), nguyenLieuId, async () =>
                 {
                     if (item.MType == "DESKTOP")
-                        await hubContext.Clients.Client(item.ConnectionId ?? "").SendAsync("SETLOAINGUYENLIEU", nguyenLieuId);
+                        await SendHqSelectionCommandAsync(item, "SETLOAINGUYENLIEU", nameof(MayCan.MaLoaiNguyenLieu), nguyenLieuId);
                     else if (item.MType == "BOARD")
-                        await hubContext.Clients.Client(item.ConnectionId ?? "").SendAsync("SETLOAINGUYENLIEU", nguyenLieuId, nguyenLieuName);
+                        await SendHqSelectionCommandAsync(item, "SETLOAINGUYENLIEU", nameof(MayCan.MaLoaiNguyenLieu), nguyenLieuId, nguyenLieuName);
                     else throw new InvalidOperationException("Loại cân chưa hỗ trợ Set nguyên liệu.");
                 });
                 return true;
@@ -1266,9 +1286,9 @@ public partial class MayCansService : ObservableObject, IMayCansService, IHqFirm
                 await HqScaleSelection.SendChangeAsync(item, nameof(MayCan.MaSize), sizeId, async () =>
                 {
                     if (item.MType == "DESKTOP")
-                        await hubContext.Clients.Client(item.ConnectionId ?? "").SendAsync("SETSIZE", sizeId);
+                        await SendHqSelectionCommandAsync(item, "SETSIZE", nameof(MayCan.MaSize), sizeId);
                     else if (item.MType == "BOARD")
-                        await hubContext.Clients.Client(item.ConnectionId ?? "").SendAsync("SETSIZE", sizeId, sizeName);
+                        await SendHqSelectionCommandAsync(item, "SETSIZE", nameof(MayCan.MaSize), sizeId, sizeName);
                     else throw new InvalidOperationException("Loại cân chưa hỗ trợ Set size.");
                 });
                 return true;
@@ -1545,8 +1565,25 @@ public partial class MayCansService : ObservableObject, IMayCansService, IHqFirm
         cancellation.ThrowIfCancellationRequested();
         if (item.MType == "DESKTOP") return true; // legacy desktop does not use SETNHANVIEN
         if (item.MType != "BOARD") return false;
-        await hubContext.Clients.Client(connectionId)
-            .SendAsync("SETNHANVIEN", employee, employeeCode, name, cancellation);
+        var ticketTrace = HqFirmwareSend.Current?.TicketTrace;
+        var diagnostic = ticketTrace == null
+            ? ScaleTraceJournal.Shared.Receive(item.MaXuong, id, "SignalR /chathub · SETNHANVIEN",
+                connectionId, stage: "HUB_TX_START", target: "SETNHANVIEN", detail: "Thông tin nhân viên đã ẩn")
+            : null;
+        ticketTrace?.Mark("SETNHANVIEN_TX_START", "Thông tin nhân viên đã ẩn", target: "SETNHANVIEN");
+        try
+        {
+            await hubContext.Clients.Client(connectionId)
+                .SendAsync("SETNHANVIEN", employee, employeeCode, name, cancellation);
+            ticketTrace?.Mark("SETNHANVIEN_TX_DONE", target: "SETNHANVIEN");
+            diagnostic?.Mark("HUB_TX_DONE", target: "SETNHANVIEN");
+        }
+        catch (Exception ex)
+        {
+            ticketTrace?.Mark("SETNHANVIEN_TX_ERROR", ex.GetType().Name, target: "SETNHANVIEN");
+            diagnostic?.Mark("HUB_TX_ERROR", ex.GetType().Name, target: "SETNHANVIEN");
+            throw;
+        }
         return true;
     }
     public async Task<bool> CommandSetNhanVienPhucVu(string id, string nhanVienId, string maHoSo)
@@ -1738,8 +1775,13 @@ public partial class MayCansService : ObservableObject, IMayCansService, IHqFirm
             try
             {
                 //var isChiSanLuong = item.IsChiSangLuong;
-                await hubContext.Clients.Client(item.ConnectionId ?? "")
-                    .SendAsync("SETTIME", DateTime.Now.ToString("yyyyMMddHHmmss")); // isChiSanLuong dùng để check trạng thai SL của cân
+                var clock = DateTime.Now.ToString("yyyyMMddHHmmss");
+                var diagnostic = item.WKv == AppKV.Hq
+                    ? ScaleTraceJournal.Shared.Receive(item.MaXuong, id, "SignalR /chathub · SETTIME",
+                        item.ConnectionId, stage: "HUB_TX_START", target: "SETTIME", detail: clock)
+                    : null;
+                await hubContext.Clients.Client(item.ConnectionId ?? "").SendAsync("SETTIME", clock);
+                diagnostic?.Mark("HUB_TX_DONE", target: "SETTIME");
 
 
                 //await hubContext.Clients.Client(item.ConnectionId ?? "")

@@ -1,4 +1,4 @@
-﻿@using Vars
+@using Vars
 @using ViewModels.Repos.Hubs.IServices
 
 @inject NavigationManager Navigation
@@ -150,6 +150,12 @@
                 </NavLink>
             </li>
         }
+        <li class="menu-item @(IsActive("NhatKyGiaoTiepCan") ? "active" : "")">
+            <NavLink href="NhatKyGiaoTiepCan" class="menu-link">
+                <i class="menu-icon tf-icons bx bx-list-ul"></i>
+                <div>Nhật ký giao tiếp cân</div>
+            </NavLink>
+        </li>
         <li class="menu-item @(IsActive("NhapBaoCaoCan") ? "active" : "")">
             <NavLink href="NhapBaoCaoCan" class="menu-link">
                 <i class="menu-icon tf-icons bx bx-upload"></i>

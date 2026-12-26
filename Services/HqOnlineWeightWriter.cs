@@ -71,6 +71,28 @@ public static class HqOnlineWeightWriter
 
     public sealed record Result(HQ_PhieuCan? Item, bool Inserted, string? Error);
 
+    public enum VerificationStatus { Found, Absent, Conflict }
+    public sealed record Verification(VerificationStatus Status, HQ_PhieuCan? Item = null);
+
+    public static async Task<Verification> VerifyAsync(Func<dbPMScontext> createDb, DataLite data, string machine)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var token = deadline.Token;
+        await using var db = createDb();
+        db.Database.SetCommandTimeout(5);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, token);
+        var resource = "HQWeightBackup:" + data.Id;
+        await db.Database.ExecuteSqlInterpolatedAsync($@"DECLARE @result int;
+            EXEC @result=sys.sp_getapplock @Resource={resource},@LockMode='Exclusive',
+                @LockOwner='Transaction',@LockTimeout=5000;
+            IF @result<0 THROW 51001,N'Không khóa được phiếu cân.',1;", token);
+        var saved = await db.HqPhieuCans.AsNoTracking().SingleOrDefaultAsync(x => x.Id == data.Id, token);
+        if (saved == null) return new(VerificationStatus.Absent);
+        return MatchesRequest(saved, data, machine)
+            ? new(VerificationStatus.Found, saved)
+            : new(VerificationStatus.Conflict);
+    }
+
     public static async Task<Result> SaveAsync(dbPMScontext db, DataLite data, string machine,
         Func<CancellationToken, Task<Result>> prepare,
         Func<HQ_PhieuCan, CancellationToken, Task<string?>> validate, TimeSpan? writeBudget = null)
@@ -83,7 +105,7 @@ public static class HqOnlineWeightWriter
         var token = deadline.Token;
         db.Database.SetCommandTimeout(CommandTimeoutSeconds);
         var trace = HqTicketTrace.ForTicket(machine, data.Id);
-        trace?.Mark("SQL_START");
+        trace?.Mark("SQL_START", $"DB={db.Database.GetDbConnection().Database} · dbo.HQ_PhieuCan");
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, token);
         await ScaleAttendanceTransferService.LockCardAsync(db, data.TheId, token);
         var machineResource = "HQOnlineMachine:" + machine;

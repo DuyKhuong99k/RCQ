@@ -106,9 +106,7 @@ public static class HqHttpBackupWriter
         }
 
         requested.MaXuong = ScaleWorkshopHistory.RequireBackupWorkshop(historicalWorkshop, requested.Id);
-        // Preserve the existing offline 30-second policy; do not impose it on online LITE.
-        if (HqWeightDuplicatePolicy.HasDuplicate(db, requested))
-            throw new ArgumentException(HqWeightDuplicatePolicy.ErrorMessage);
+        // A different Id is a different ticket, even at identical weight within seconds.
         db.HqPhieuCans.Add(requested);
         db.SaveChanges();
         transaction.Commit();

@@ -1,0 +1,214 @@
+@using Models.Repos
+@using Services
+@using ViewModels.Repos.Hubs.IServices
+@inject ILoginService Login
+@inject ISessionService Session
+@inject IAttendanceAdministratorVerifier Verifier
+@inject ILogger<WorkshopDeviceRegistryMenu> Logger
+
+<div class="dropdown">
+    <button type="button" class="btn btn-outline-secondary dropdown-toggle" aria-expanded="@(_menu ? "true" : "false")"
+            @onclick="() => _menu = !_menu">Máy chấm công</button>
+    @if (_menu)
+    {
+        <div class="dropdown-menu dropdown-menu-end show position-absolute end-0">
+            <button type="button" class="dropdown-item" @onclick="() => Open(Operation.Add)">Thêm</button>
+            <button type="button" class="dropdown-item" @onclick="() => Open(Operation.Edit)">Sửa</button>
+            <button type="button" class="dropdown-item text-danger" @onclick="() => Open(Operation.Delete)">Xóa</button>
+        </div>
+    }
+</div>
+
+@if (_operation != null)
+{
+    <div class="modal-backdrop show"></div>
+    <div class="modal show d-block" role="dialog" aria-modal="true" aria-labelledby="workshop-registry-title">
+        <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="workshop-registry-title">@Title</h5>
+                    <button type="button" class="btn-close" aria-label="Đóng" disabled="@_busy" @onclick="Close"></button>
+                </div>
+                <div class="modal-body">
+                    @if (_message.Length > 0)
+                    {
+                        <p role="status" class="alert @(_completed ? "alert-success" : "alert-danger")">@_message</p>
+                    }
+                    @if (!_completed)
+                    {
+                        <fieldset disabled="@_busy">
+                            @if (_admin == null)
+                            {
+                                <p>Nhập tài khoản quản trị Hub để tiếp tục.</p>
+                                <label for="workshop-reg-user">Tài khoản quản trị</label>
+                                <input id="workshop-reg-user" class="form-control mb-3" maxlength="50" autocomplete="username" @bind="_username" />
+                                <label for="workshop-reg-password">Mật khẩu</label>
+                                <input id="workshop-reg-password" class="form-control" type="password" maxlength="1024" autocomplete="current-password" @bind="_password" />
+                            }
+                            else
+                            {
+                                @if (_operation == Operation.Add)
+                                {
+                                    <label for="workshop-reg-code">Mã máy</label>
+                                    <input id="workshop-reg-code" class="form-control mb-3" maxlength="50" @bind="_code" required />
+                                    <p class="small">Nhập đúng mã trên thiết bị.</p>
+                                }
+                                else
+                                {
+                                    <label for="workshop-reg-select">Chọn máy</label>
+                                    <select id="workshop-reg-select" class="form-select mb-3" @bind="_code" @bind:after="SelectDevice">
+                                        <option value="">Chọn máy trong xưởng hoặc chưa gán xưởng</option>
+                                        @foreach (var device in _devices)
+                                        {
+                                            <option value="@device.Code">@device.Code — @device.Name @(device.Workshop != _workshop ? "(chưa gán xưởng hoạt động)" : "")</option>
+                                        }
+                                    </select>
+                                }
+                                @if (_operation == Operation.Add || (_operation == Operation.Edit && _original != null))
+                                {
+                                    <label for="workshop-reg-name">Tên máy</label>
+                                    <input id="workshop-reg-name" class="form-control mb-3" maxlength="200" @bind="_name" required />
+                                    <label for="workshop-reg-workshop">Xưởng (bắt buộc)</label>
+                                    <select id="workshop-reg-workshop" class="form-select" @bind="_targetWorkshop" required>
+                                        <option value="">Chọn xưởng</option>
+                                        @foreach (var workshop in _workshops)
+                                        {
+                                            <option value="@workshop.Code">@workshop.Code — @workshop.Name</option>
+                                        }
+                                    </select>
+                                }
+                                @if (_operation == Operation.Delete && _original != null)
+                                {
+                                    <p class="text-danger">Xóa máy @_original.Code khỏi danh sách? Các lượt chấm công đã ghi vẫn được giữ nguyên.</p>
+                                    <p class="small mb-0">Ngắt kết nối máy trước khi xóa. Nếu thiết bị kết nối và đăng ký lại, Hub có thể thêm máy trở lại.</p>
+                                }
+                            }
+                        </fieldset>
+                    }
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" disabled="@_busy" @onclick="Close">@(_completed ? "Đóng" : "Hủy")</button>
+                    @if (!_completed)
+                    {
+                        <button type="button" class="btn @(_admin != null && _operation == Operation.Delete ? "btn-danger" : "btn-primary")"
+                                disabled="@(_busy || (_admin != null && !CanSave))" @onclick="ConfirmAsync">
+                            @(_busy ? "Đang xử lý…" : _admin == null ? "Xác nhận quản trị" : _operation == Operation.Delete ? "Xác nhận xóa" : "Lưu")
+                        </button>
+                    }
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public EventCallback OnSaved { get; set; }
+    private enum Operation { Add, Edit, Delete }
+    private Operation? _operation;
+    private bool _menu, _busy, _completed;
+    private List<WorkshopDeviceRegistry.DeviceOption> _devices = [];
+    private List<WorkshopDeviceRegistry.WorkshopOption> _workshops = [];
+    private WorkshopDeviceRegistry.DeviceOption? _original;
+    private ConfirmedAttendanceAdministrator? _admin;
+    private DateTimeOffset _until, _nextAttempt;
+    private int _userId;
+    private string _workshop = "", _targetWorkshop = "", _username = "", _password = "", _code = "", _name = "", _message = "";
+    private readonly WorkshopDeviceRegistry _registry = new(() => new dbPMScontext());
+
+    private string Title => _operation switch
+    {
+        Operation.Add => "Thêm máy chấm công", Operation.Edit => "Sửa máy chấm công", _ => "Xóa máy chấm công"
+    };
+    private bool CanSave => _operation switch
+    {
+        Operation.Delete => _original != null,
+        Operation.Add or Operation.Edit => (_operation == Operation.Add || _original != null) &&
+            !string.IsNullOrWhiteSpace(_code) && !string.IsNullOrWhiteSpace(_name) &&
+            _workshops.Any(x => x.Code == _targetWorkshop),
+        _ => false
+    };
+
+    private void Open(Operation operation)
+    {
+        Close();
+        _operation = operation;
+    }
+
+    private void Close()
+    {
+        _operation = null;
+        _menu = _completed = false;
+        _admin = null;
+        _original = null;
+        _devices = [];
+        _workshops = [];
+        _username = _password = _code = _name = _targetWorkshop = _message = "";
+    }
+
+    private void SelectDevice()
+    {
+        _original = _devices.FirstOrDefault(x => x.Code == _code);
+        _name = _original?.Name ?? "";
+        _targetWorkshop = _original != null && _workshops.Any(x => x.Code == _original.Workshop) ? _original.Workshop : "";
+    }
+
+    private int CurrentUser() => Login.IsUserAuthenticated() && int.TryParse(Session.Get("UserId"), out var id)
+        ? id : throw new UnauthorizedAccessException("Vui lòng đăng nhập lại.");
+
+    private async Task ConfirmAsync()
+    {
+        if (_busy || _operation == null || _completed) return;
+        _busy = true;
+        _message = "";
+        try
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            if (_admin == null)
+            {
+                _userId = CurrentUser();
+                _workshop = Session.Get("XuongId") ?? "";
+                if (DateTimeOffset.UtcNow < _nextAttempt) throw new ArgumentException("Vui lòng chờ 2 giây rồi thử lại.");
+                if (_username.Trim().Length is < 1 or > 50 || _password.Length is < 1 or > 1024)
+                    throw new ArgumentException("Nhập tài khoản và mật khẩu quản trị hợp lệ.");
+                _nextAttempt = DateTimeOffset.UtcNow.AddSeconds(2);
+                var admin = await Verifier.VerifyAsync(_username.Trim(), _password, deadline.Token)
+                    ?? throw new UnauthorizedAccessException("Sai tài khoản, mật khẩu hoặc không có quyền quản trị.");
+                var catalog = await _registry.ListAsync(admin.Id, _workshop, deadline.Token);
+                if (CurrentUser() != _userId || Session.Get("XuongId") != _workshop)
+                    throw new UnauthorizedAccessException("Phiên đăng nhập hoặc xưởng đã thay đổi.");
+                _devices = catalog.Devices;
+                _workshops = catalog.Workshops;
+                _admin = admin;
+                _until = DateTimeOffset.UtcNow.AddMinutes(5);
+                return;
+            }
+            if (CurrentUser() != _userId || Session.Get("XuongId") != _workshop || DateTimeOffset.UtcNow >= _until)
+            {
+                _admin = null;
+                throw new UnauthorizedAccessException("Phiên xác nhận đã hết hạn hoặc xưởng đã thay đổi. Vui lòng xác nhận lại.");
+            }
+            if (!CanSave) return;
+            if (_operation == Operation.Delete)
+                await _registry.DeleteAsync(_admin.Id, _workshop, _original!, deadline.Token);
+            else
+                await _registry.SaveAsync(_admin.Id, _workshop, _targetWorkshop, _code, _name, _original, deadline.Token);
+
+            _completed = true;
+            _message = _operation == Operation.Delete ? "Đã xóa máy khỏi danh sách." : "Đã lưu máy chấm công.";
+            try { await OnSaved.InvokeAsync(); }
+            catch (Exception ex)
+            {
+                Logger.LogWarning("Workshop device refresh failed: {ErrorType}", ex.GetType().Name);
+                _message += " Hãy bấm Tải lại để cập nhật giao diện.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _message = ex is ArgumentException or UnauthorizedAccessException
+                ? ex.Message : "Chưa hoàn tất thao tác. Vui lòng kiểm tra danh sách rồi thử lại.";
+            if (ex is not (ArgumentException or UnauthorizedAccessException))
+                Logger.LogWarning("Workshop registry operation failed: {ErrorType}", ex.GetType().Name);
+        }
+        finally { _password = ""; _busy = false; }
+    }
+}

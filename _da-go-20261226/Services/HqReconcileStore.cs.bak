@@ -1,0 +1,162 @@
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.EntityFrameworkCore;
+using Models.Repos;
+using Models.Repos.Models;
+using Newtonsoft.Json.Linq;
+using Newtonsoft.Json;
+using System.Globalization;
+using Vars.Hubs;
+
+namespace Services;
+
+public sealed class HqReconcileStore(Func<dbPMScontext> createDb)
+{
+    public const string Ticket = "PHIEU";
+    public const string Pending = "CHO";
+    public const string Saved = "DA_LUU";
+    public const string Ignored = "BO_QUA";
+    public const string OnlineUnknown = "ONLINE_UNKNOWN";
+    public const string Http = "HTTP_BACKUP";
+    public const string Wss = "WSS_BACKUP";
+    public const int MaxPayloadBytes = 8192;
+
+    public static string? ReadTicketId(JObject json)
+    {
+        foreach (var key in new[] { "Id", "IdIn", "IdOut" })
+            if (json[key] is { Type: JTokenType.String } value && value.Value<string>() is { Length: > 0 and <= 100 } id
+                && !string.IsNullOrWhiteSpace(id) && !id.Any(char.IsControl))
+                return id;
+        return null;
+    }
+
+    public async Task HoldAsync(string machine, string source, string? originalId, string payload, string reason,
+        CancellationToken cancellation = default)
+    {
+        if (machine.Length is < 1 or > 50 || Encoding.UTF8.GetByteCount(payload) > MaxPayloadBytes)
+        {
+            HqFirmwareSend.Log("[HQ RECONCILE HOLD SKIPPED] Machine or payload exceeds the limit.");
+            return;
+        }
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
+        var id = string.IsNullOrWhiteSpace(originalId)
+            ? "INVALID:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(machine + ":" + hash)))
+            : originalId;
+        reason = reason.Length > 400 ? reason[..400] : reason;
+        await BestEffortAsync("HOLD", async (db, token) =>
+        {
+            var now = ScaleWorkshopHistory.BusinessNow();
+            await db.Database.ExecuteSqlInterpolatedAsync($@"
+IF OBJECT_ID(N'dbo.HQ_ChoDoiSoat', N'U') IS NOT NULL
+BEGIN
+    MERGE dbo.HQ_ChoDoiSoat WITH (HOLDLOCK) AS target
+    USING (SELECT {Ticket} AS Loai, {id} AS MaGoc, {hash} AS Hash) AS incoming
+      ON target.Loai = incoming.Loai AND target.MaGoc = incoming.MaGoc AND target.Hash = incoming.Hash
+    WHEN MATCHED THEN UPDATE SET LanCuoi = {now}, SoLan = target.SoLan + 1, LyDo = {reason}
+    WHEN NOT MATCHED THEN INSERT (Loai, MaGoc, MayCan, Nguon, NoiDung, Hash, LyDo, LanDau, LanCuoi, SoLan, TrangThai)
+      VALUES (incoming.Loai, incoming.MaGoc, {machine}, {source}, {payload}, incoming.Hash, {reason}, {now}, {now}, 1, {Pending});
+END;", token);
+        }, cancellation);
+    }
+
+    public Task MarkSavedAsync(string machine, IReadOnlyCollection<string> ids, int? actor = null,
+        CancellationToken cancellation = default) =>
+        ids.Count == 0 ? Task.CompletedTask : BestEffortAsync("SAVED", async (db, token) =>
+        {
+            // OPENJSON is not available at the compatibility level used by legacy EF queries.
+            // Use one parameterized XML document to carry even large WSS batches.
+            var xml = new System.Xml.Linq.XElement("ids", ids.Select(id => new System.Xml.Linq.XElement("id", id))).ToString();
+            await db.Database.ExecuteSqlInterpolatedAsync($@"
+IF OBJECT_ID(N'dbo.HQ_ChoDoiSoat', N'U') IS NOT NULL
+BEGIN
+    DECLARE @ids xml = {xml};
+    UPDATE target SET TrangThai = {Saved}, NguoiXuLy = {actor}
+    FROM dbo.HQ_ChoDoiSoat AS target
+    WHERE target.Loai = {Ticket} AND target.MayCan = {machine} AND target.TrangThai = {Pending}
+      AND target.MaGoc IN (SELECT n.i.value('(text())[1]', 'varchar(100)') FROM @ids.nodes('/ids/id') AS n(i));
+END;", token);
+        }, cancellation);
+
+    public async Task RetryAsync(long rowId, string[] machines, string workshop, int admin,
+        CancellationToken cancellation, bool attendanceEnabled = true, int maxShiftHours = 16)
+    {
+        await using var db = createDb();
+        var row = await db.HqChoDoiSoats.AsNoTracking().SingleOrDefaultAsync(x => x.Id == rowId &&
+            x.Loai == Ticket && x.TrangThai == Pending && machines.Contains(x.MayCan), cancellation);
+        if (row == null || row.Nguon is not (Http or Wss))
+            throw new ArgumentException("Phiếu không còn chờ hoặc không được lưu lại.");
+
+        var json = JObject.Parse(row.NoiDung);
+        HQ_PhieuCan? original = null;
+        if (row.Nguon == Wss)
+        {
+            var data = json.ToObject<DataCoummunication>() ?? throw new ArgumentException("Thiếu nội dung phiếu.");
+            original = HqWeightBackupProcessor.Normalize(data, row.MayCan, ScaleWorkshopHistory.BusinessNow());
+            if (string.IsNullOrWhiteSpace(original.MaNhanVien))
+                throw new ArgumentException("Phiếu gốc thiếu mã nhân viên; không tự gán.");
+            json = JObject.FromObject(new
+            {
+                original.Id, original.STT, NgayGio = original.NgayGio.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture),
+                original.MayCan, original.MaLo, original.MaSize, original.MaThanhPham, original.MaLoaiNguyenLieu,
+                original.MaNhanVien, original.TheId, TrongLuongNhan = original.TrongLuong, original.TrongLuongTare, original.MaXuong
+            }, JsonSerializer.CreateDefault());
+        }
+        var requested = HqHttpBackupWriter.Parse(json, row.MayCan);
+        if (requested.Id != row.MaGoc) throw new ArgumentException("Id không khớp phiếu gốc.");
+        if (original != null)
+        {
+            requested.MaNhanVienPhucVu = original.MaNhanVienPhucVu;
+            requested.MaNhanVienBanKiem = original.MaNhanVienBanKiem;
+        }
+        var outcome = await HqHttpBackupWriter.SaveAsync(db, requested, cancellation, workshop,
+            original == null ? null : async (item, token) =>
+            {
+                var card = await db.TheTu.AsNoTracking().SingleOrDefaultAsync(x => x.MaTheTu == item.TheIdNhanVien, token);
+                if (card?.MaNhanVien != item.MaNhanVien)
+                    throw new ArgumentException("Mã nhân viên không khớp thẻ của phiếu gốc.");
+                var employee = await db.NhanVienDaiThanh.AsNoTracking()
+                    .SingleOrDefaultAsync(x => x.MaNhanVien == item.MaNhanVien, token);
+                if (!ScaleProductionAttendancePolicy.IsProductionCard(employee))
+                    throw new ArgumentException("Thẻ không thuộc nhân viên hoặc nhóm sản xuất hợp lệ.");
+                if (!attendanceEnabled || !HqWeightBackupProcessor.RequiresLegacyAttendance(employee)) return;
+                var scan = await db.CheckInOuts.AsNoTracking().Where(x => x.MaChamCong == item.TheIdNhanVien &&
+                    (x.TrangThai == "Vào" || x.TrangThai == "Ra") && x.ThoiGian <= item.NgayGio)
+                    .OrderByDescending(x => x.ThoiGian).ThenByDescending(x => x.Id).FirstOrDefaultAsync(token);
+                var machine = int.Parse(item.MayCan, CultureInfo.InvariantCulture);
+                var error = HqWeightBackupProcessor.ValidateHistoricalScan(scan, machine, item.NgayGio, maxShiftHours);
+                if (error != null || scan?.ThoiGian == item.NgayGio)
+                    error = ScaleSharedAttendanceService.HistoricalWeightError(db, item.TheIdNhanVien, machine,
+                        item.NgayGio, item.MaThanhPham, maxShiftHours);
+                if (error != null) throw new ArgumentException(error);
+            });
+        await MarkSavedAsync(row.MayCan, [outcome.Item.Id], admin);
+    }
+
+    public async Task<bool> IgnoreAsync(long rowId, string[] machines, int admin, string explanation,
+        CancellationToken cancellation)
+    {
+        explanation = explanation.Trim();
+        if (explanation.Length is < 1 or > 400) throw new ArgumentException("Nhập lý do bỏ qua (tối đa 400 ký tự).");
+        await using var db = createDb();
+        return await db.HqChoDoiSoats.Where(x => x.Id == rowId && x.TrangThai == Pending && machines.Contains(x.MayCan))
+            .ExecuteUpdateAsync(set => set.SetProperty(x => x.TrangThai, Ignored)
+                .SetProperty(x => x.NguoiXuLy, admin).SetProperty(x => x.GhiChu, explanation), cancellation) == 1;
+    }
+
+    private async Task BestEffortAsync(string operation, Func<dbPMScontext, CancellationToken, Task> action,
+        CancellationToken cancellation)
+    {
+        try
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            deadline.CancelAfter(TimeSpan.FromSeconds(3));
+            await using var db = createDb();
+            db.Database.SetCommandTimeout(3);
+            await action(db, deadline.Token);
+        }
+        catch (Exception ex)
+        {
+            HqFirmwareSend.Log($"[HQ RECONCILE {operation} ERROR] {ex.GetType().Name}");
+        }
+    }
+}

@@ -41,12 +41,9 @@ var cases = new (string Name, string? Stated, decimal Weight, string? Error)[]
 var liteMethod = typeof(CommitService).GetMethod("CommitHqLite", BindingFlags.NonPublic | BindingFlags.Instance)!;
 var coreMethod = typeof(CommitService).GetMethod("CommitHqLiteCore", BindingFlags.NonPublic | BindingFlags.Instance)!;
 // Kiểm tra cấu trúc bản DLL thật: không giả lập INSERT hoặc nhận phiếu thành công.
-// Bảo vệ ranh giới online Id-only để tránh vô tình đưa cooldown offline trở lại.
 var asyncBody = coreMethod.GetCustomAttribute<AsyncStateMachineAttribute>()!.StateMachineType
     .GetMethod("MoveNext", BindingFlags.NonPublic | BindingFlags.Instance)!;
 var onlineCalls = CalledMethods(asyncBody).ToArray();
-Assert(!onlineCalls.Any(x => x.DeclaringType == typeof(HqWeightDuplicatePolicy)),
-    "Online không gọi chính sách trùng payload 30 giây của offline");
 Assert(!onlineCalls.Any(x => x.Name == "Get" && x.IsGenericMethod) &&
     onlineCalls.Any(x => x.DeclaringType == typeof(HqOnlineWeightWriter) && x.Name == "SaveAsync"),
     "Online bỏ lookup DAO thừa, chỉ writer async tra Id trong transaction SQL");
@@ -151,7 +148,7 @@ foreach (var test in cases)
     Assert(parsedHttp != rejectHttp, "HTTP lịch sử được thiếu ST nhưng không nhận US/kg lỗi: " + test.Name);
     if (rejectHttp)
     {
-        var controller = new DataController(machines, main);
+        var controller = new GuardedDataController(machines, main);
         foreach (var result in new[] { controller.Post(payload), controller.PostSilent(payload) })
         {
             Assert(result is ObjectResult { StatusCode: 400 }, "HTTP từ chối trước khi mở database: " + test.Name);
@@ -469,6 +466,11 @@ public class ServiceProxy : DispatchProxy
 }
 
 sealed class BusinessValidationReached : Exception { }
+
+sealed class GuardedDataController(IMayCansService machines, IMainService main) : DataController(machines, main)
+{
+    protected override dbPMScontext CreateHqBackupDb() => throw new InvalidOperationException("No SQL in this harness.");
+}
 
 sealed class GuardedCommitService(IMayCansService machines, IMainService main, Func<dbPMScontext> database)
     : CommitService(machines, null!, main, Options.Create(new ScaleAttendanceOptions()))

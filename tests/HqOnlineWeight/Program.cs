@@ -170,6 +170,15 @@ if (args.Contains("--sql-localdb"))
         var inserted = Save(Request());
         Check(inserted.Error == null && inserted.Inserted, "SQL: INSERT đã COMMIT mới trả kết quả thành công");
         Check(schema.Set<HQ_PhieuCan>().AsNoTracking().Count() == 1, "SQL: kết nối khác thấy phiếu sau xác nhận");
+        dbPMScontext VerificationDb() => new TestDb(connection, schema.Model);
+        var found = await HqOnlineWeightWriter.VerifyAsync(VerificationDb, Request(), "101");
+        var absent = await HqOnlineWeightWriter.VerifyAsync(VerificationDb, Request(id: "VERIFY_ABSENT"), "101");
+        var verifiedConflict = await HqOnlineWeightWriter.VerifyAsync(VerificationDb, Request(weight: 8.001m), "101");
+        Check(found.Status == HqOnlineWeightWriter.VerificationStatus.Found && found.Item?.Id == inserted.Item!.Id,
+            "SQL: xác minh đúng phiếu đã COMMIT theo Id và nội dung");
+        Check(absent.Status == HqOnlineWeightWriter.VerificationStatus.Absent &&
+            verifiedConflict.Status == HqOnlineWeightWriter.VerificationStatus.Conflict &&
+            await schema.Set<HQ_PhieuCan>().CountAsync() == 1, "SQL: xác minh Id thiếu/xung đột không ghi phiếu");
         var autoReadAttempts = 0;
         var readContexts = new HashSet<Guid>();
         var serverRecovered = await HqOnlineResponse.ForSavedAsync(inserted.Item!, "LITE", async cancellation =>

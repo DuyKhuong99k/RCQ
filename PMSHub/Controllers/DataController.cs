@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using Handlers;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -49,7 +49,7 @@ public class DataController(IMayCansService mayCansService, IMainService mainSer
             }
             if (backupMachine.WKv == AppKV.Hq)
             {
-                hqResponse = SaveHqHttp(jObject, backupMachine, false);
+                hqResponse = SaveHqHttp(jObject, backupMachine, false, jsonString);
                 return;
             }
 
@@ -377,13 +377,14 @@ public class DataController(IMayCansService mayCansService, IMainService mainSer
     {
         try
         {
-            var json = JObject.Parse(yourData?.ToString() ?? "");
+            var request = yourData?.ToString() ?? "";
+            var json = JObject.Parse(request);
             if (json["MayCan"]?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string?)json["MayCan"]))
                 return BadRequest(new { Status = "Thiếu hoặc sai mã máy backup." });
             var machine = mayCansService.Find((string?)json["MayCan"] ?? "");
             if (machine?.WKv != AppKV.Hq)
                 return BadRequest(new { Status = "Máy backup không phải máy HQ đã đăng ký." });
-            return SaveHqHttp(json, machine, true);
+            return SaveHqHttp(json, machine, true, request);
         }
         catch (Newtonsoft.Json.JsonException)
         {
@@ -399,18 +400,46 @@ public class DataController(IMayCansService mayCansService, IMainService mainSer
     // Overridable only for isolated database tests; production still uses normal server configuration.
     protected virtual dbPMScontext CreateHqBackupDb() => new();
 
-    private IActionResult SaveHqHttp(JObject json, MayCan machine, bool silent)
+    private IActionResult SaveHqHttp(JObject json, MayCan machine, bool silent, string request)
     {
+        var diagnostic = ScaleTraceJournal.Shared.Targets(machine.Id)
+            ? ScaleTraceJournal.Shared.Receive(machine.MaXuong, machine.Id,
+                silent ? "POST /api/data/postsilent" : "POST /api/data/post",
+                ticketId: json["Id"] is { Type: JTokenType.String } id ? id.Value<string>() : null)
+            : null;
+        IActionResult Reply(ObjectResult result, string outcome)
+        {
+            if (diagnostic != null)
+            {
+                diagnostic.Mark("HTTP_RESULT", $"HTTP {result.StatusCode} · {outcome}", result.Value);
+                if (ControllerContext.HttpContext?.Response is { } response)
+                {
+                    response.OnCompleted(() =>
+                    {
+                        diagnostic.Mark("HTTP_TX_DONE", $"HTTP {response.StatusCode}");
+                        return Task.CompletedTask;
+                    });
+                }
+            }
+            return result;
+        }
         string? ticketId = null;
         IActionResult Error(int status, string message, string saveStatus) =>
-            StatusCode(status, silent ? (object)new { Status = message, SaveStatus = saveStatus }
-                                     : new { message, SaveStatus = saveStatus });
+            Reply(StatusCode(status, silent ? (object)new { Status = message, SaveStatus = saveStatus }
+                                            : new { message, SaveStatus = saveStatus }), saveStatus);
         try
         {
             var requested = HqHttpBackupWriter.Parse(json, machine.Id);
             ticketId = requested.Id;
             HqHttpBackupWriter.Result saved;
-            using (var db = CreateHqBackupDb()) saved = HqHttpBackupWriter.Save(db, requested);
+            using (var db = CreateHqBackupDb())
+            {
+                diagnostic?.Mark("SQL_START", $"DB={db.Database.GetDbConnection().Database} · dbo.HQ_PhieuCan");
+                saved = HqHttpBackupWriter.Save(db, requested);
+                diagnostic?.Mark(saved.Inserted ? "SQL_COMMIT" : "SQL_ALREADY_SAVED");
+                if (diagnostic?.CapturesJson == true && string.Equals(saved.Item.MaXuong, machine.MaXuong, StringComparison.OrdinalIgnoreCase))
+                    diagnostic.Mark("HTTP_REQUEST_JSON", payload: request);
+            }
             // UI failure after COMMIT must not turn a stored ticket into HTTP 400.
             try
             {
@@ -425,9 +454,10 @@ public class DataController(IMayCansService mayCansService, IMainService mainSer
                 mayCansService.NotifyItemChanged(machine);
             }
             catch (Exception ex) { Console.WriteLine($"[HQ HTTP BACKUP UI ERROR] Id={saved.Item.Id}; {ex}"); }
-            return Ok(silent
+            return Reply(Ok(silent
                 ? (object)new { Status = $"Data received {DateTime.Now:yyyyMMddHHmmss}", Id = saved.Item.Id, duplicated = !saved.Inserted }
-                : new { message = $"Data received: {DateTime.Now:yyyyMMddHHmmss}", Id = saved.Item.Id, duplicated = !saved.Inserted });
+                : new { message = $"Data received: {DateTime.Now:yyyyMMddHHmmss}", Id = saved.Item.Id, duplicated = !saved.Inserted }),
+                saved.Inserted ? "SAVED" : "ALREADY_SAVED");
         }
         catch (ArgumentException ex)
         {
