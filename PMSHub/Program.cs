@@ -32,6 +32,10 @@ builder.Services.AddSingleton<AttendanceModeManager>();
 // Fail before accepting firmware traffic when settings/SQL are unavailable.
 await HqDatabaseStartup.InitializeAsync(builder.Environment.ContentRootPath);
 builder.Services.AddScoped<Database>();
+// Outside wwwroot. The journal never stops startup or a ticket when the folder is not writable.
+HqTicketJournal.Shared.Start(Path.Combine(builder.Environment.ContentRootPath, "App_Data", "ticket-journal"));
+builder.Services.AddSingleton(HqTicketJournal.Shared);
+builder.Services.AddHostedService<HqTicketRecheckService>();
 builder.Services.AddHostedService<DeviceHeartbeatMonitor>();
 builder.Services.AddHostedService<ScaleAttendanceDayCloseService>();
 builder.Services.AddHostedService<WorkshopAttendanceDayCloseService>();

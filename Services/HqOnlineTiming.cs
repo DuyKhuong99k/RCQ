@@ -11,6 +11,7 @@ public sealed class HqOnlineTiming(string machine, string id) : IDisposable
     public double TotalsMs { get; set; }
     public double IdentityMs { get; set; }
     public string Outcome { get; set; } = "UNCONFIRMED";
+    internal HqTicketJournal.Ticket? Journal { get; set; }
     public void Dispose()
     {
         var total = Stopwatch.GetElapsedTime(started).TotalMilliseconds;

@@ -104,10 +104,12 @@ public static class HqWeightBackupProcessor
         string cmd, int maxHours, bool batch, Action<IReadOnlyList<HQ_PhieuCan>>? onCommitted = null,
         bool attendanceEnabled = true)
     {
+        DataCoummunication? current = null; // the record being checked, for the reject journal
         try {
             if (records.Count == 0 || records.Any(x => x is null)) throw new ArgumentException("Backup không có phiếu hợp lệ.");
             var now=ScaleWorkshopHistory.BusinessNow();
-            var items=records.Select(x=>Normalize(x,client.Id,now)).ToArray();
+            var items=records.Select(x=>Normalize(current=x,client.Id,now)).ToArray();
+            current=records.Count==1 ? records[0] : null;
             if (items.Select(x=>x.Id).Distinct(StringComparer.Ordinal).Count()!=items.Length)
                 throw new ArgumentException("Một đợt backup có Id trùng. Chưa lưu đợt này.");
             using var db=new dbPMScontext();
@@ -155,7 +157,8 @@ public static class HqWeightBackupProcessor
                 .OrderByDescending(x => x.ThoiGian).ThenByDescending(x => x.Id)
                 .ToList() : new List<CheckInOut>();
 
-            foreach(var item in items) {
+            for(var index=0; index<items.Length; index++) {
+                var item=items[index]; current=records[index];
                 var historicalWorkshop = ScaleWorkshopHistory.ResolveDescending(workshopHistory, item.NgayGio);
                 if (!string.IsNullOrWhiteSpace(historicalWorkshop))
                     item.MaXuong = historicalWorkshop;
@@ -208,6 +211,9 @@ public static class HqWeightBackupProcessor
             return Tuple.Create(true,JsonConvert.SerializeObject(batch?(object)acknowledgements:acknowledgements[0]));
         } catch(Exception ex) {
             HqFirmwareSend.Log($"[HQ BACKUP ERROR] Machine={client.Id}; Cmd={cmd}; {ex}");
+            if(ex is ArgumentException)
+                HqTicketJournal.Shared.Reject("WSS_BACKUP",client.Id,current?.Id ?? current?.IdIn ?? current?.IdOut,
+                    ex.Message,JsonConvert.SerializeObject(current ?? (object)records));
             var message=ex is ArgumentException ? ex.Message : "Không lưu được backup HQ. Đợt này chưa được xác nhận lưu; kiểm tra log PMSHub rồi gửi lại cùng Id.";
             return Tuple.Create(false,JsonConvert.SerializeObject(new DataError {Cmd=cmd,ErrorString=message}));
         }

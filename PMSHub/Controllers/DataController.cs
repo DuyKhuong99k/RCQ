@@ -462,6 +462,8 @@ public class DataController(IMayCansService mayCansService, IMainService mainSer
         catch (ArgumentException ex)
         {
             Console.WriteLine($"[HQ HTTP BACKUP REJECTED] Machine={machine.Id}; Id={ticketId}; {ex.Message}");
+            HqTicketJournal.Shared.Reject("HTTP_BACKUP", machine.Id,
+                ticketId ?? (json["Id"] is { Type: JTokenType.String } rawId ? rawId.Value<string>() : null), ex.Message, request);
             return Error(400, ex.Message, HqOnlineResponse.NotSaved);
         }
         catch (Exception ex)

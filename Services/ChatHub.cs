@@ -292,6 +292,7 @@ public sealed class ChatHub(
                 HqFirmwareSend.ReplyBudget, scope.ConnectionAborted);
             if (result.Sent)
             {
+                scope.JournalTicket?.Reply(HqTicketJournal.Sent);
                 ticketTrace?.Mark("HUB_TX_DONE", FormattableString.Invariant($"SendMs={result.Milliseconds:F1}"), target: "ReceiveData");
                 // Send completion is not a firmware application ACK. Logging must not resend a completed frame.
                 try
@@ -309,6 +310,7 @@ public sealed class ChatHub(
             failure = new("ReceiveData", result.Reason ?? "UNCONFIRMED");
             scope.Fail(failure.Target, failure.Reason);
         }
+        scope.JournalTicket?.Reply(HqTicketJournal.Unconfirmed);
         // Parse audit-only metadata only on failed delivery, not on every successful ticket.
         var status = HqFirmwareSend.SaveStatus(reply);
         ticketTrace?.Mark("HUB_TX_UNCONFIRMED", $"SaveStatus={status}; Target={failure.Target}; Reason={failure.Reason}", target: failure.Target);

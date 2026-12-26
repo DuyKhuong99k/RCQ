@@ -34,11 +34,13 @@ public partial class CommitService
                 }
                 catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException || ex is DbUpdateException || ex is OperationCanceledException)
                 {
+                    timing.Journal?.Result(HqOnlineResponse.Unknown, ScaleOnlineMessages.DatabaseError);
                     HqFirmwareSend.Log($"[HQ ONLINE SQL ERROR] Machine={machine.Id}; Id={data.Id}; {ex}");
                     return HqOnlineFailure(machine, cmd, ScaleOnlineMessages.DatabaseError, data, HqOnlineResponse.Unknown);
                 }
                 catch (Exception ex)
                 {
+                    timing.Journal?.Result(HqOnlineResponse.Unknown, ScaleOnlineMessages.ProcessingError);
                     HqFirmwareSend.Log($"[HQ ONLINE PROCESS ERROR] Machine={machine.Id}; Id={data.Id}; {ex}");
                     return HqOnlineFailure(machine, cmd, ScaleOnlineMessages.ProcessingError, data, HqOnlineResponse.Unknown);
                 }
@@ -48,6 +50,13 @@ public partial class CommitService
         {
             timing.QueueMs = Stopwatch.GetElapsedTime(queued).TotalMilliseconds;
             timing.Outcome = "QUEUE_NOT_SAVED";
+            // This request never reached RX; still leave a trace when it was a stable ticket.
+            if (HqOnlineWeightWriter.RequestError(data) == null)
+            {
+                var journal = HqTicketJournal.Shared.Begin(data, machine.Id, selected);
+                journal?.Result(HqOnlineResponse.NotSaved, HqTicketJournal.QueueTimeout);
+                if (HqFirmwareSend.Current is { } delivery) delivery.JournalTicket = journal;
+            }
             // No write started for this request. Do not clear/mutate the active owner's machine state.
             return Tuple.Create(false, JsonConvert.SerializeObject(HqOnlineResponse.Error(cmd,
                 "Cân đang bận. Chưa lưu phiếu", data, machine.Id)));
@@ -113,7 +122,11 @@ public partial class CommitService
         (string? Lot, string? Size, string? Product, string? Material) selected, HqOnlineTiming timing,
         string? selectionError = null)
     {
-        Tuple<bool, string> Fail(string message) => HqOnlineFailure(machine, cmd, message, data);
+        Tuple<bool, string> Fail(string message)
+        {
+            timing.Journal?.Result(HqOnlineResponse.NotSaved, message);
+            return HqOnlineFailure(machine, cmd, message, data);
+        }
 
         machine.TrongLuong = data.TrongLuong;
         machine.TrongLuongTare = data.TrongLuongTare;
@@ -125,6 +138,9 @@ public partial class CommitService
             return await IdentifyHqEmployeeAtNonPositiveWeight(data, machine, cmd);
         var requestError = HqOnlineWeightWriter.RequestError(data);
         if (requestError != null) return Fail(requestError);
+        // Trace before SQL so the ticket stays known if SQL or this process dies. Waits at most 200ms.
+        timing.Journal = await HqTicketJournal.Shared.ReceiveAsync(data, machine.Id, selected);
+        if (HqFirmwareSend.Current is { } scope) scope.JournalTicket = timing.Journal;
         var time = DateTime.ParseExact(data.NgayGio, "yyyyMMddHHmmss", CultureInfo.InvariantCulture);
 
         if (!int.TryParse(machine.Id, NumberStyles.None, CultureInfo.InvariantCulture, out _))
@@ -185,6 +201,7 @@ public partial class CommitService
         finally { timing.SqlMs = Stopwatch.GetElapsedTime(saving).TotalMilliseconds; }
         if (result.Error != null) return Fail(result.Error);
         var item = result.Item!;
+        timing.Journal?.Result(HqOnlineResponse.Saved, result.Inserted ? null : HqTicketJournal.AlreadySaved);
         if (result.Inserted)
         {
             // UI rendering/listeners run separately; committed SQL remains the source of truth.

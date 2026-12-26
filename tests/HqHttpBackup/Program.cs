@@ -27,6 +27,18 @@ using Vars;
 using Vars.Hubs;
 using ViewModels.Repos.Hubs.IServices;
 
+if (args.FirstOrDefault() == "--journal-child")
+{
+    await TicketJournalChecks.RunChildAsync(args);
+    return;
+}
+if (args.Contains("--journal-only"))
+{
+    if (!args.Contains("--sql-localdb")) throw new Exception("--journal-only requires --sql-localdb.");
+    Console.WriteLine($"PASS: {await TicketJournalChecks.RunAsync()} ticket journal checks; SQL LocalDB riêng.");
+    return;
+}
+
 var checks = 0;
 void Check(bool ok, string name)
 {
@@ -601,6 +613,7 @@ if (args.Contains("--sql-localdb"))
         finally { AppViewModels.Base.Ins.ConnectionString2 = previousConnection; }
     }
     finally { schema.Database.EnsureDeleted(); }
+    checks += await TicketJournalChecks.RunAsync();
 }
 Console.WriteLine($"PASS: {checks} HTTP backup checks; "+(args.Contains("--sql-localdb")?"SQL LocalDB riêng, không SQL xưởng.":"parse-only, không SQL."));
 

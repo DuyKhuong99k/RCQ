@@ -368,3 +368,4 @@ FodyWeavers.xsd
 # Private operator setting; preserve it on each deployed Hub instead of publishing local state.
 /PMSHub/App_Data/attendance-mode.json
 /PMSHub/App_Data/attendance-mode.json.*.tmp
+/PMSHub/App_Data/ticket-journal/

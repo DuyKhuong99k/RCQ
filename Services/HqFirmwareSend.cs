@@ -24,6 +24,7 @@ public static class HqFirmwareSend
         public string ConnectionId { get; }
         public CancellationToken ConnectionAborted { get; }
         internal HqTicketTrace? TicketTrace { get; set; }
+        internal HqTicketJournal.Ticket? JournalTicket { get; set; }
         public Failure? SendFailure => _failure;
 
         internal Scope(string connectionId, CancellationToken aborted)
