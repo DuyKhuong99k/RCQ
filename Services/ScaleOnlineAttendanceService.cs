@@ -118,9 +118,9 @@ public static class ScaleOnlineAttendanceService
         }
 
         var newest = db.CheckInOuts.AsNoTracking().Where(x => x.MaChamCong == card &&
-                (x.TrangThai == "Vào" || x.TrangThai == "Ra"))
+                (x.TrangThai == "Vào" || x.TrangThai == "Ra") && x.ThoiGian > time)
             .Select(x => (DateTime?)x.ThoiGian).Max();
-        if (newest > time || ScaleSharedAttendanceService.LatestScanTime(db, card) > time)
+        if (newest != null || ScaleSharedAttendanceService.LatestScanTime(db, card, time) != null)
             return Failure("OUT_OF_ORDER", ScaleOnlineMessages.OutOfOrder, request);
 
         var active = OpenShifts(db, card, time, maxShiftHours);

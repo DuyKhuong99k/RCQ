@@ -269,6 +269,68 @@ if (args.Contains("--sql-localdb"))
             Assert(oldError==newError && newError!=null,"SQL: MAX gộp vẫn chặn giờ cân trước lượt scan cân khác");
         }
 
+        // Only later swipes are queried now. Compare with the old rule (latest swipe of the whole
+        // history > ticket time) on histories around the ticket second, in either or both tables.
+        var guard = new DateTime(2026, 10, 25, 9, 0, 0);
+        var offsets = new[] { -TimeSpan.TicksPerDay, -TimeSpan.TicksPerSecond, -1, 0, 1,
+            TimeSpan.TicksPerSecond / 2, TimeSpan.TicksPerSecond, TimeSpan.TicksPerHour };
+        var histories = new List<(string Table, long Offset, string? Status, bool OtherCard)[]> { Array.Empty<(string, long, string?, bool)>() };
+        foreach (var offset in offsets)
+            foreach (var table in new[] { "CheckInOut", "Scan" })
+                foreach (var other in new[] { false, true })
+                    histories.Add(new[] { (table, offset, (string?)"Vào", other) });
+        histories.Add(new[] { ("CheckInOut", TimeSpan.TicksPerSecond, (string?)null, false) });
+        histories.Add(new[] { ("CheckInOut", TimeSpan.TicksPerSecond, (string?)"Khác", false) });
+        var random = new Random(8);
+        for (var i = 0; i < 60; i++)
+            histories.Add(Enumerable.Range(0, random.Next(2, 7)).Select(_ => (random.Next(2) == 0 ? "CheckInOut" : "Scan",
+                offsets[random.Next(offsets.Length)], new[] { "Vào", "Ra", "Ra", null }[random.Next(4)], random.Next(4) == 0)).ToArray());
+        var rejected = 0;
+        for (var i = 0; i < histories.Count; i++)
+        {
+            var card = "GUARD" + i;
+            var events = new List<CheckInOut>();
+            var swipes = new List<(string Card, DateTime Time)>();
+            CheckInOut Event(string id, string owner, DateTime at, string? status)
+            {
+                var row = new CheckInOut { Id = id, MaChamCong = owner, MaSoMay = 101, TenMay = "A", ThoiGian = at, TrangThai = status, MaXuong = "1" };
+                events.Add(row); schema.Add(row);
+                return row;
+            }
+            for (var j = 0; j < histories[i].Length; j++)
+            {
+                var (table, offset, status, other) = histories[i][j];
+                var owner = other ? card + "X" : card;
+                var at = guard.AddTicks(offset);
+                var root = Event($"{card}.{j}", owner, table == "Scan" ? guard.AddDays(-2) : at, status);
+                if (table != "Scan") continue;
+                swipes.Add((owner, at));
+                schema.Add(new ScaleAttendanceScan { Id = root.Id + ".S", VaoId = root.Id, MaSoMay = 102, ThoiGian = at, TrangThai = "Vào" });
+            }
+            schema.SaveChanges();
+            var latest = events.Where(x => x.MaChamCong == card && (x.TrangThai == "Vào" || x.TrangThai == "Ra"))
+                .Select(x => (DateTime?)x.ThoiGian).Concat(swipes.Where(x => x.Card == card).Select(x => (DateTime?)x.Time)).Max();
+            var expected = latest > guard;
+            if (expected) rejected++;
+            const string tooEarly = "Giờ cân trước lượt chấm công. Kiểm tra giờ máy.";
+            using var db = new TestDb(connection, schema.Model);
+            var online = await ScaleProductionAttendancePolicy.GetOnlineErrorAsync(db, card, guard, 16, employee, context, CancellationToken.None);
+            var sync = ScaleProductionAttendancePolicy.GetError(db, card, 101, guard, 16, employee, context.Product, context.Material, context.Workshop);
+            var byMachine = ScaleProductionAttendancePolicy.GetError(db, card, 101, guard, 16, employee, context.Product);
+            ScaleAttendanceProcessor.Request Out() => new() { TheId = card, ChamCongId = "NEW." + card, NgayGio = guard.ToString("yyyyMMddHHmmss"), TrangThai = "Ra" };
+            string? onlineScan, offlineScan;
+            using (db.Database.BeginTransaction())
+                onlineScan = Code(ScaleOnlineAttendanceService.Process(db, Out(), 101, "A", guard, context, employee, "LẠNG MÁ", 16));
+            db.ChangeTracker.Clear();
+            using (db.Database.BeginTransaction())
+                offlineScan = Code(ScaleSharedAttendanceService.Process(db, Out(), 101, "A", guard, context.Product, employee, "LẠNG MÁ", 16));
+            if ((online == tooEarly) != expected || (sync == tooEarly) != expected || (byMachine == tooEarly) != expected ||
+                (onlineScan == "OUT_OF_ORDER") != expected || (offlineScan == "OUT_OF_ORDER") != expected)
+                throw new Exception($"FAIL: lịch sử {i} [{string.Join("; ", histories[i])}], cũ={expected}, phiếu={online}|{sync}|{byMachine}, quẹt={onlineScan}|{offlineScan}");
+        }
+        Assert(rejected > 20 && histories.Count - rejected > 20,
+            $"SQL: {histories.Count} lịch sử quanh giờ cân (trống, bằng, lẻ giây, +1 giây, một/hai bảng, thẻ khác), phiếu và lượt quẹt quyết định như cũ; từ chối {rejected}");
+
         var rootPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
         var script = File.ReadAllText(Path.Combine(rootPath, "docs/sql/20261018-HqOnlineWorkContext.sql"));
         Assert(database.StartsWith("RCQ_OnlineContextTest_") && script.Contains("USE [PMS_HQ];"), "Chỉ chạy thử migration trong database fixture riêng");

@@ -156,6 +156,9 @@ public static class HqWeightBackupProcessor
                     && x.ThoiGian >= minTime && x.ThoiGian <= maxTime)
                 .OrderByDescending(x => x.ThoiGian).ThenByDescending(x => x.Id)
                 .ToList() : new List<CheckInOut>();
+            // Sorted once in memory: SQL collation may order equal-time Ids differently from .NET.
+            var scansByCard = preloadedScans.OrderByDescending(x => x.ThoiGian).ThenByDescending(x => x.Id)
+                .ToLookup(x => x.MaChamCong, StringComparer.Ordinal);
 
             for(var index=0; index<items.Length; index++) {
                 var item=items[index]; current=records[index];
@@ -178,10 +181,7 @@ public static class HqWeightBackupProcessor
                 item.MaNhanVien=card.MaNhanVien;
                 item.MaXuong = ScaleWorkshopHistory.RequireBackupWorkshop(historicalWorkshop, item.Id);
                 if(attendanceEnabled && RequiresLegacyAttendance(employee)) {
-                    var scan = preloadedScans
-                        .Where(x => x.MaChamCong == item.TheIdNhanVien && x.ThoiGian <= item.NgayGio)
-                        .OrderByDescending(x => x.ThoiGian).ThenByDescending(x => x.Id)
-                        .FirstOrDefault();
+                    var scan = scansByCard[item.TheIdNhanVien].FirstOrDefault(x => x.ThoiGian <= item.NgayGio);
                     if (scan == null) {
                         scan = db.CheckInOuts.AsNoTracking().Where(x => x.MaChamCong == item.TheIdNhanVien
                             && (x.TrangThai == "Vào" || x.TrangThai == "Ra") && x.ThoiGian <= item.NgayGio)

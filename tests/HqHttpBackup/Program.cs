@@ -613,6 +613,7 @@ if (args.Contains("--sql-localdb"))
         finally { AppViewModels.Base.Ins.ConnectionString2 = previousConnection; }
     }
     finally { schema.Database.EnsureDeleted(); }
+    checks += await BackupScanChecks.RunAsync();
     checks += await TicketJournalChecks.RunAsync();
 }
 Console.WriteLine($"PASS: {checks} HTTP backup checks; "+(args.Contains("--sql-localdb")?"SQL LocalDB riêng, không SQL xưởng.":"parse-only, không SQL."));

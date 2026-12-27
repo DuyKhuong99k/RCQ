@@ -21,20 +21,20 @@
 | Step | Việc | Ưu tiên | Rủi ro sửa |
 |---|---|---|---|
 | 1 | Xác minh phiếu `UNKNOWN` bằng cách đọc lại Id | **Đã có trong mã** | |
-| 2 | Nhật ký phiếu bền trên đĩa và tự kiểm tra lại | Cao | Vừa |
+| 2 | Nhật ký phiếu bền trên đĩa và tự kiểm tra lại | **Đã xong** | |
 | 3 | Gỡ bảng và trang `HQ_ChoDoiSoat` | **Đã xong** | |
 | 4 | Đợt WSS: phiếu lỗi không chặn phiếu tốt | Cao | Vừa |
 | 5 | Cùng Id nhưng khác `STT` | Chờ xác nhận | Thấp |
 | 6 | Cân HQ luôn đi đường HQ | Cao | Vừa |
 | 7 | Phát hiện phiếu có giờ tương lai | Vừa | Thấp |
-| 8 | Rút ngắn thời gian giữ khóa | Vừa | Thấp |
+| 8 | Rút ngắn thời gian giữ khóa | **Đã xong mã**, cần index trước khi deploy | |
 | 9 | Ghi lại lượt quẹt offline bị từ chối | Cao | Thấp |
 | 10 | Ca offline đủ nguyên liệu và xưởng | Cao | Vừa |
 | 11 | Chấm công: xác minh sau lỗi, làm mới cache | Vừa | Thấp |
 | 12 | Nhật ký giao tiếp: thêm máy chấm công | Cao (yêu cầu mới) | Thấp |
 | 13 | WorkshopHub không chặn thread | Vừa | Thấp |
 
-Thứ tự: 2 → 4 → 6 → 9 → 10 → 12 → 8 → 11 → 13 → 7. Step 4 và 9 ghi vào nhật ký của Step 2. Các Step khác độc lập.
+Thứ tự còn lại: 6 → 4 → 9 → 10 → 12 → 11 → 13 → 7. Step 4 và 9 ghi vào nhật ký của Step 2. Các Step khác độc lập.
 
 **Người dùng đã chốt (2026-12-26):** chỉ lưu phiếu khi `LichSuXuongMayCan` có xưởng tại giờ cân. Thiếu lịch sử thì **không lưu**, không lấy xưởng hiện tại của máy để thay. Người dùng cũng cho biết bảng `HQ_ChoDoiSoat` không cần thiết; kế hoạch này bỏ bảng.
 
@@ -61,7 +61,7 @@ Thứ tự: 2 → 4 → 6 → 9 → 10 → 12 → 8 → 11 → 13 → 7. Step 4 
 
 **Verify:** V0 + `HqOnlineWeight --sql-localdb`, `HqStableSwipe`. Thêm check: (a) interceptor ném lỗi **sau** COMMIT: trả `SAVED`, đúng 1 dòng, 1 lần thêm UI; (b) ném lỗi **trước** COMMIT: `NOT_SAVED`, 0 dòng; (c) kết nối khác giữ khóa Id > 5s: `UNKNOWN`; (d) SQL tắt hẳn: `UNKNOWN`, không treo quá ngân sách.
 
-## Step 2: Nhật ký phiếu bền trên đĩa và tự kiểm tra lại
+## Step 2: Nhật ký phiếu bền trên đĩa và tự kiểm tra lại (đã xong 2026-12-27, không làm lại)
 **Mục tiêu:** mọi phiếu ổn định đã tới Hub đều có dấu vết, kể cả khi SQL chết, Hub bị tắt hoặc phiếu bị từ chối. Hiện `HqFirmwareSend.Log` chỉ ghi Console; `ScaleTraceJournal` chỉ nằm trong RAM và chỉ chạy khi bật.
 
 **File:** `Services/HqTicketJournal.cs` (mới), `Services/HqTicketRecheckService.cs` (mới, `BackgroundService`), `Services/CommitService.HqOnline.cs`, `Services/HqWeightBackupProcessor.cs`, `Services/ChatHub.cs` (`DeliverHqReply`), `PMSHub/Controllers/DataController.cs` (`SaveHqHttp`), `PMSHub/Program.cs`, `.gitignore`
@@ -124,7 +124,9 @@ Thứ tự: 2 → 4 → 6 → 9 → 10 → 12 → 8 → 11 → 13 → 7. Step 4 
 
 **Verify:** V0 + `HqOnlineWeight --sql-localdb`. Lệch +60s: lưu; +10 phút: lưu và có log; bật cờ: `NOT_SAVED`, 0 dòng; gửi lại Id đã lưu vẫn `SAVED`.
 
-## Step 8: Rút ngắn thời gian giữ khóa
+## Step 8: Rút ngắn thời gian giữ khóa (đã xong mã 2026-12-27, không làm lại)
+**Trước khi deploy:** chạy `docs/sql/20261227-IndexScaleAttendanceScanThoiGian.sql` trên DB xưởng, ngoài giờ sản xuất.
+
 **Mục tiêu:** mỗi phiếu đang tính MAX trên **toàn bộ lịch sử thẻ** trong lúc giữ khóa; backup lọc và sắp lại toàn bộ lượt quẹt cho từng phiếu.
 
 **File:** `Services/ScaleProductionAttendancePolicy.cs`, `Services/ScaleOnlineAttendanceService.cs`, `Services/ScaleSharedAttendanceService.cs`, `Services/HqWeightBackupProcessor.cs`

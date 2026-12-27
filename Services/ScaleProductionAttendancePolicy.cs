@@ -19,8 +19,8 @@ public static class ScaleProductionAttendancePolicy
         int maxShiftHours, NhanVienDaiThanh employee, ScaleWorkContext selected, CancellationToken cancellation)
     {
         if (!IsProductionCard(employee)) return InvalidProductionCard;
-        var latest = await AttendanceTimes(db, card).MaxAsync(cancellation);
-        if (latest > time)
+        var latest = await AttendanceTimes(db, card, time).MaxAsync(cancellation);
+        if (latest != null)
         {
             HqFirmwareSend.Log($"[HQ ATTENDANCE REJECT] Time={time:O}; Latest={latest:O}; Product={selected.Product}; Material={selected.Material}; Workshop={selected.Workshop}; Reason=BEFORE_LAST_SCAN");
             return BeforeLatestAttendance;
@@ -49,7 +49,7 @@ public static class ScaleProductionAttendancePolicy
         }
         if (!IsProductionCard(employee)) return InvalidProductionCard;
 
-        if (AttendanceTimes(db, card).Max() > time) return BeforeLatestAttendance;
+        if (AttendanceTimes(db, card, time).Max() != null) return BeforeLatestAttendance;
         if (selectedMaterialCode != null || selectedWorkshop != null)
         {
             var context = ScaleWorkContext.Create(selectedProductCode, selectedMaterialCode, selectedWorkshop);
@@ -73,13 +73,15 @@ public static class ScaleProductionAttendancePolicy
     }
 
     // One SQL round trip for both timelines. UNION ALL preserves both ordering guards.
-    private static IQueryable<DateTime?> AttendanceTimes(dbPMScontext db, string card)
+    // Only swipes after the ticket time: any row rejects, and their MAX is still the latest swipe.
+    private static IQueryable<DateTime?> AttendanceTimes(dbPMScontext db, string card, DateTime after)
     {
         var events = db.CheckInOuts.AsNoTracking().Where(x => x.MaChamCong == card &&
-            (x.TrangThai == "Vào" || x.TrangThai == "Ra")).Select(x => (DateTime?)x.ThoiGian);
+            (x.TrangThai == "Vào" || x.TrangThai == "Ra") && x.ThoiGian > after)
+            .Select(x => (DateTime?)x.ThoiGian);
         var scans = from scan in db.ScaleAttendanceScans.AsNoTracking()
                     join root in db.CheckInOuts.AsNoTracking() on scan.VaoId equals root.Id
-                    where root.MaChamCong == card
+                    where root.MaChamCong == card && scan.ThoiGian > after
                     select (DateTime?)scan.ThoiGian;
         return events.Concat(scans);
     }

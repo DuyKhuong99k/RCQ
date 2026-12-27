@@ -22,11 +22,17 @@ public static class ScaleSharedAttendanceService
         }
     }
 
-    internal static DateTime? LatestScanTime(dbPMScontext db, string card) =>
-        (from scan in db.ScaleAttendanceScans.AsNoTracking()
-         join shift in db.CheckInOuts.AsNoTracking() on scan.VaoId equals shift.Id
-         where shift.MaChamCong == card
-         select (DateTime?)scan.ThoiGian).Max();
+    internal static DateTime? LatestScanTime(dbPMScontext db, string card) => ScanTimes(db, card).Max();
+
+    // Latest swipe strictly after the given time; null when there is none.
+    internal static DateTime? LatestScanTime(dbPMScontext db, string card, DateTime after) =>
+        ScanTimes(db, card).Where(x => x > after).Max();
+
+    private static IQueryable<DateTime?> ScanTimes(dbPMScontext db, string card) =>
+        from scan in db.ScaleAttendanceScans.AsNoTracking()
+        join shift in db.CheckInOuts.AsNoTracking() on scan.VaoId equals shift.Id
+        where shift.MaChamCong == card
+        select (DateTime?)scan.ThoiGian;
 
     internal static string? ProductAtStart(dbPMScontext db, CheckInOut shift, DateTime time)
     {
@@ -72,9 +78,9 @@ public static class ScaleSharedAttendanceService
         }
 
         var latestTime = db.CheckInOuts.AsNoTracking().Where(x => x.MaChamCong == card &&
-                (x.TrangThai == "Vào" || x.TrangThai == "Ra"))
+                (x.TrangThai == "Vào" || x.TrangThai == "Ra") && x.ThoiGian > time)
             .Select(x => (DateTime?)x.ThoiGian).Max();
-        if (latestTime > time || LatestScanTime(db, card) > time)
+        if (latestTime != null || LatestScanTime(db, card, time) != null)
             return Failure("OUT_OF_ORDER", "Lượt quẹt cũ hơn lịch sử. Kiểm tra giờ thiết bị.", request);
         var open = ScaleAttendanceTransferService.OpenShifts(db, card);
         var active = open.Where(x => !ScaleAttendanceTransferService.IsExpired(x, time, maxShiftHours)).ToList();
